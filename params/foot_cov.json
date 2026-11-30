@@ -1,5 +1,8 @@
 /* Parameter file related to the uncertainties/resolution of each of the FOOT pairs.
- * */
+ * In all the signatures below, `u` is the detector in the pair that is almost aligned to real X-axis,
+ * and `v` is the one almost aligned to the real Y-axis. This convention is followed thoroughout the project. */
+
+#define USE_COVARIANCE
 {
 	"values": {
 		"pair 1": {
@@ -212,6 +215,7 @@
 		}
 	},
 	"covariance": {
+#ifdef USE_COVARIANCE
 		// Covariances come in the matrix form:
 		// ---------------------------------------------------
 		/* (u₀|u₀) (u₀|v₀) (u₀|u₁) (u₀|v₁) (u₀|u₂) (u₀|v₂) ...
@@ -221,9 +225,10 @@
 		 * (u₂|u₀) (u₂|v₀) (u₂|u₁) (u₂|v₁) (u₂|u₂) (u₂|v₂) ...
 		 * (v₂|u₀) (v₂|v₀) (v₂|u₁) (v₂|v₁) (v₂|u₂) (v₂|v₂) ...
 		 *    ⋮       ⋮       ⋮       ⋮       ⋮       ⋮   ⋱
-		 * Which is not necessarily the sequence of the detectors! */
+		 * Which is not necessarily the sequence of the detectors! 
+		 * The values of scattering covariance matrix elements is ALWAYS in mm² . */
 		"[3.5, 6.5]": { // 9C
-		    "value": [
+		    "scattering": [
                 [ 1.0112e-05,  1.6587e-10,  1.1085e-04,  4.7297e-07,  2.1793e-04,  4.1627e-05,  3.2303e-04,  2.8800e-06],
                 [ 1.6587e-10,  4.9752e-11,  1.6711e-09,  1.2951e-07, -5.1105e-08,  2.6813e-07,  5.7747e-09,  4.0227e-07],
                 [ 1.1085e-04,  1.6711e-09,  2.2216e-03,  5.5438e-06,  4.5679e-03,  8.6156e-04,  6.8604e-03,  4.8497e-05],
@@ -233,11 +238,15 @@
                 [ 3.2303e-04,  5.7747e-09,  6.8604e-03,  3.4437e-05,  1.8365e-02,  3.4556e-03,  3.1501e-02,  2.7248e-04],
                 [ 2.8800e-06,  4.0227e-07,  4.8497e-05,  5.7795e-03, -3.2963e-03,  1.6556e-02,  2.7248e-04,  2.8927e-02]
             ],
-			"detector_indices": [1,0,3,2,5,4,7,6],
+			"intrinsic": { // value sequence can either have 8 values or a reference to the outmost "values" corresponding
+				           // key, or if it is empty, then taken from the "defaults" key.
+				"value": "9C",
+				"unit": "um"
+			},
             "note": "Exit-line scattering covariance [mm^2] in tracking order (u0,v0,u1,v1,...), without readout smearing for 9C"
 		},
 		"[1.5, 3.5]": { // 4He
-			"value": [
+			"scattering": [
                 [ 6.2867e-06, -9.4939e-11,  6.8906e-05, -1.1084e-07,  1.3563e-04,  2.5132e-05,  2.0080e-04,  7.5200e-07],
                 [-9.4939e-11,  3.3784e-11, -1.1358e-09,  8.4158e-08, -3.7746e-08,  1.7334e-07, -3.0122e-09,  2.6124e-07],
                 [ 6.8906e-05, -1.1358e-09,  1.3678e-03, -1.9174e-06,  2.8119e-03,  5.2149e-04,  4.2192e-03,  1.7836e-05],
@@ -247,11 +256,14 @@
                 [ 2.0080e-04, -3.0122e-09,  4.2192e-03,  3.3675e-06,  1.1251e-02,  2.0884e-03,  1.9257e-02,  1.4555e-04],
                 [ 7.5200e-07,  2.6124e-07,  1.7836e-05,  3.5419e-03, -2.0439e-03,  1.0129e-02,  1.4555e-04,  1.7647e-02]
             ],
-			"detector_indices": [1,0,3,2,5,4,7,6],
+			"intrinsic": {
+				"value": "4He",
+				"unit": "um"
+			},
             "note": "Exit-line scattering covariance [mm^2] in tracking order (u0,v0,u1,v1,...), without readout smearing for 4He"
 		},
 		"[0.0, 1.5]": { // Proton
-			"value": [
+			"scattering": [
                 [ 4.2561e-05, -1.5230e-09,  4.6649e-04,  6.5364e-06,  9.1486e-04,  1.8535e-04,  1.3589e-03,  2.7936e-05],
                 [-1.5230e-09,  2.6422e-10, -1.5672e-08,  6.2330e-07, -2.9267e-07,  1.2829e-06, -4.0807e-08,  1.9349e-06],
                 [ 4.6649e-04, -1.5672e-08,  9.2094e-03,  6.2506e-05,  1.8934e-02,  3.6797e-03,  2.8470e-02,  3.6518e-04],
@@ -261,8 +273,19 @@
                 [ 1.3589e-03, -4.0807e-08,  2.8470e-02,  2.5246e-04,  7.6609e-02,  1.4978e-02,  1.3243e-01,  2.4259e-03],
                 [ 2.7936e-05,  1.9349e-06,  3.6518e-04,  2.4960e-02, -1.3677e-02,  7.1538e-02,  2.4259e-03,  1.2459e-01]
             ],
-			"detector_indices": [1,0,3,2,5,4,7,6],
+			"intrinsic": {
+				"value": "1H",
+				"unit": "υm" // Here is micron symbol υ (U+00B5) instead of u, to test the parser. :)
+			},
             "note": "Exit-line scattering covariance [mm^2] in tracking order (u0,v0,u1,v1,...), without readout smearing for 1H"
-		}
+		},
+		"defaults": {
+			"intrinsic": {
+				"value": 40,
+				"unit": "um"
+			}
+		},
+		"detector_indices": [1,0,3,2,5,4,7,6]
+#endif //  USE_COVARIANCE
 	}
 }

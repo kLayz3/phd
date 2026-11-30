@@ -58,6 +58,8 @@ void get_obj(F&& fhandle, P& var, const char* label) {
 
 	if(!var) ERROR("get_obj(): cannot extract object: '{}'\n", label);
 }
+
+/* Guaranteed to be non-null if returned to the caller. */
 template<typename T, typename F>
 std::unique_ptr<T> get_obj(F&& fhandle, const char* label) {
 	if(!label || std::strlen(label) == 0)

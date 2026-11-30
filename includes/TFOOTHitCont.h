@@ -27,9 +27,6 @@ class TH2I;
 #	pragma message("FOOT Hit Step Debugging Features Enabled!")
 #endif
 
-#include "util/HitMatrix.hxx"
-#include "util/FTrack.h"
-
 namespace mnd::geom { struct Line3D; }
 
 /* Represent the 'charge' measurement of each layer. */
@@ -233,6 +230,7 @@ struct RNFOOTHit {
 };
 
 template<size_t> struct TrackingGeometry;
+template<size_t> struct CovarianceMatrixSequence;
 
 struct SFOOTLayerGeometry {
 	std::array<double, 8> A; // explicitly flattened row-major
@@ -252,19 +250,45 @@ struct STrackingGeometry {
 	ClassDef(STrackingGeometry, 1);
 };
 
-struct SCovarianceMatrix {
-	std::array<f64,2> interval;
-	TMatrixDSym covariance; // [mm^2], ordered u0, v0, u1, v1, ...
+enum class LengthSiUnit : i32 {
+	mm, um, nm // More variants can be added later.
+};
 
-	SCovarianceMatrix(const std::array<f64,2>& i, const TMatrixDSym& c) : interval(i), covariance(c) {}
+struct SCovarianceMatrix {
+	inline constexpr static LengthSiUnit cov_unit = LengthSiUnit::mm;
+
+	std::array<f64, 2> interval{};
+	TMatrixDSym scattering_covariance; // [mm^2], ordered u0, v0, u1, v1, ...
+	
+	std::array<f64, 2 * RNFOOTHit::N_PAIRS> intrinsic{}; // Intrinsic resolutions: σ(u0), σ(v0), ...
+	LengthSiUnit unit = LengthSiUnit::mm;
+
+	SCovarianceMatrix(const std::array<f64,2>& i, const TMatrixDSym& c)
+		: interval(i), scattering_covariance(c) {}
 	SCovarianceMatrix() = default;
 	virtual ~SCovarianceMatrix() = default;
 	ClassDef(SCovarianceMatrix, 1);
 };
-using SCovarianceMatrixSequence = std::vector<SCovarianceMatrix>;
+std::ostream& operator<<(std::ostream& , const SCovarianceMatrix& );
 
-std::unique_ptr<TrackingGeometry<RNFOOTHit::N_PAIRS>> tg_from_stg(const STrackingGeometry& );
-std::unique_ptr<CovarianceMatrixSequence<RNFOOTHit::N_PAIRS>> cov_from_scov(const SCovarianceMatrixSequence& );
+struct SCovarianceMatrixSequence {
+	std::vector<SCovarianceMatrix> per_charge;
+
+	f64 default_intrinsic = 0; // Used when the charge interval does not specify resolutions.
+	LengthSiUnit default_intrinsic_unit = LengthSiUnit::mm;
+
+	std::array<u32, 2 * RNFOOTHit::N_PAIRS> detector_indices{}; // Cal FOOT index for each tracking row.
+	
+	inline bool empty() const noexcept { return per_charge.empty(); }
+	
+	SCovarianceMatrixSequence() = default;
+	virtual ~SCovarianceMatrixSequence() = default;
+	ClassDef(SCovarianceMatrixSequence, 1);
+};
+std::ostream& operator<<(std::ostream& , const SCovarianceMatrixSequence& );
+
+TrackingGeometry<RNFOOTHit::N_PAIRS>          tg_from_stg(const STrackingGeometry& );
+CovarianceMatrixSequence<RNFOOTHit::N_PAIRS> cov_from_scov(const SCovarianceMatrixSequence& );
 
 /* Each layer in the Kalman gives out 4 independent measurements:
  * (u, v, Qu, Qv). Where (u,v) gets converted to true lab coordinates (x,y) with the layer's
@@ -348,9 +372,6 @@ struct TFOOTHitCont : TContainer<RNFOOTHit> {
 	void Setup() override;
 	void Init(TDictInfo ) override;
 };
-
-extern template struct HitMatrix<RNFOOTPair>; // instantiated in TFOOTHitProc.cxx
-extern template struct Track<TFOOTHitCont::N_PAIRS + 1, RNFOOTPair>; // instantiated in TFOOTHitProc.cxx
 
 /* Convert to 3D line. Delegates to the underlying deref operator. */
 mnd::geom::Line3D RNTrackToLine3D(const RNFOOTTrack& ) noexcept;

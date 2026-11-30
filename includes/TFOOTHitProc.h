@@ -162,7 +162,7 @@ struct TFOOTHitProc : TProcessor <
     using CostIndex =  std::pair<double, DAG::Index>;
 	using CandidatesBuffer = std::array<CostIndex, 50>;
 
-	void ProcessPair(const std::pair<const TFOOTCalCont&, const TFOOTCalCont&>&, i32) noexcept;
+	void ProcessPair(const std::pair<const TFOOTCalCont&, const TFOOTCalCont&>& , i32 ) noexcept;
 
 	void ConstructDAG() noexcept;
 	void AnalyseDAG() noexcept;
@@ -191,8 +191,7 @@ struct TFOOTHitProc : TProcessor <
 	CandidatesBuffer path_specific_candidates_buf;
 
 	FTrackOnline GetPrelimTrackFromPath(const DAG::DAGPath& ) const noexcept;
-	void PoisonEntriesFromHMs(const DAG::DAGPath&) noexcept;
+	void PoisonEntriesFromHMs(const DAG::DAGPath& ) noexcept;
 };
 
 STrackingGeometry stg_from_tg(const TrackingGeometry<RNFOOTHit::N_PAIRS>& );
-SCovarianceMatrixSequence scov_from_cov(const CovarianceMatrixSequence<RNFOOTHit::N_PAIRS>& );

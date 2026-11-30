@@ -29,8 +29,8 @@ static std::array<Eigen::Vector2d, N_PAIRS> refl; // +-1 based on the on each of
  * it can encounter both during Kalman search and later during cov-enabled fitting. */
 static TrackingGeometry<N_PAIRS> geometry;
 
-/* Extern'ed from TFOOTHitCont.cxx, representing the 'bare' 8x8 covariances as parsed from the cov JSON file. */
-extern CovarianceMatrixSequence<RNFOOTHit::N_PAIRS> g_foot_covariances;
+/* TFOOTHitCont::Init() combines scattering and intrinsic resolutions before the processor is constructed. */
+extern CovarianceMatrixSequence<RNFOOTHit::N_PAIRS> g_foot_cov;
 
 /* 9Be target's centre in the FOOT coordinates, where its downstream edge is placed at TARGET_Z */
 static double target_centre;
@@ -205,7 +205,6 @@ void TFOOTHitProc::AssignParameters() {
 	SetFitConversionMatrices();
 
 	*out.geometry = stg_from_tg(::geometry);
-	*out.scov = scov_from_cov(g_foot_covariances);
 
 	::target_centre = TARGET_Z - out.box->target.Width() / 2.0;
 
@@ -276,21 +275,8 @@ STrackingGeometry stg_from_tg(const TrackingGeometry<N_PAIRS>& tg) {
 	return result;
 }
 
-SCovarianceMatrixSequence scov_from_cov(const CovarianceMatrixSequence<RNFOOTHit::N_PAIRS>& cov) {
-	constexpr int n_measurements = 2*N_PAIRS;
-	using RootMatrix = CovarianceMatrix<double, n_measurements, Eigen::RowMajor>;
-
-	SCovarianceMatrixSequence result;
-	result.reserve(cov.size());
-	for(const auto& [interval, matrix] : cov) {
-		const RootMatrix row_major = matrix.cast<double>();
-		result.emplace_back(interval.array(), TMatrixDSym(n_measurements, row_major.data()));
-	}
-	return result;
-}
-
 void TFOOTHitProc::SetFitConversionMatrices() {
-	geometry.init();
+	geometry.init(g_foot_cov);
 }
 
 TFOOTHitProc::TFOOTHitProc (
@@ -709,7 +695,8 @@ void TFOOTHitProc::AnalyseDAG() noexcept {
 		double score = tau.GetScore(geometry);
 		mnd::set_low_bits<N_PAIRS>(score, (u64)lmask); // TODO: is this legal hehe.. ?
 
-		const FTrack& t = tau.get(geometry); // Evaluate the actual track fit.
+		const mnd::Option<FTrack> opt_t = tau.get_final(geometry); // Evaluate the actual track fit.
+		const FTrack& t = opt_t.unwrap("get_final returned a null-track? How can that be?");
 
 	#ifdef MND_FOOTTRACK_DEBUG
 		auto us      = mnd::make_filled_array<double, N_PAIRS>(NAN);

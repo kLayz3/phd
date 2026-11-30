@@ -7,6 +7,7 @@
 #pragma link C++ nestedtypedefs;
 
 #pragma link C++ enum Orientation+;
+#pragma link C++ enum LengthSiUnit+;
 
 #pragma link C++ class RNSciMap+;
 #pragma link C++ class RNSciMap::Measurement+;
@@ -62,6 +63,7 @@
 #pragma link C++ class STrackingGeometry+;
 #pragma link C++ class SCovarianceMatrix+;
 #pragma link C++ class std::vector<SCovarianceMatrix>+;
+#pragma link C++ class SCovarianceMatrixSequence+;
 #pragma link C++ class FOOTQCov+;
 
 #endif

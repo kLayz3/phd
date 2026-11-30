@@ -9,9 +9,12 @@
 #include "util/EigenFormatting.hxx"
 
 #include "TParameter.h"
+#include "magic_enum/magic_enum.hpp"
 #include "util/json_struct_def.hh"
 #include <algorithm>
+#include <cmath>
 #include <memory>
+#include <ostream>
 
 using json = nlohmann::json;
 
@@ -20,7 +23,10 @@ static std::array<FOOTQCov, RNFOOTHit::N_PAIRS> cov_setup;
 static FOOTBoxParam _box {};
 
 // Used by TFOOTHitProc after TFOOTHitCont::Init() has loaded the config.
-CovarianceMatrixSequence<RNFOOTHit::N_PAIRS> g_foot_covariances;
+CovarianceMatrixSequence<RNFOOTHit::N_PAIRS> g_foot_cov;
+
+// Local container, the setup file gets parsed into here..
+static SCovarianceMatrixSequence g_foot_scov;
 
 double g_expert_target_z {};
 
@@ -133,13 +139,13 @@ bool operator==(const RNFOOTTrack& l, const RNFOOTTrack& r) noexcept {
 
 constexpr static u32 NP = RNFOOTHit::N_PAIRS;
 
-std::unique_ptr<TrackingGeometry<NP>>
-tg_from_stg(const STrackingGeometry& stg) {
-	auto result = std::make_unique<TrackingGeometry<NP>>();
+TrackingGeometry<NP> tg_from_stg(const STrackingGeometry& stg) {
+	TrackingGeometry<NP> result {};
 
 	for(u32 i = 0; i < NP; ++i) {
 		const auto& saved = stg.layer[i];
-		auto& layer = result->layer[i];
+		auto& layer = result.layer[i];
+		
 		for(Eigen::Index row = 0; row < 2; ++row) {
 			for(Eigen::Index col = 0; col < 4; ++col)
 				layer.A(row, col) = saved.A[4 * row + col];
@@ -148,8 +154,38 @@ tg_from_stg(const STrackingGeometry& stg) {
 		}
 	}
 
-	result->init();
+	result.init();
 	return result;
+}
+
+std::ostream& operator<<(std::ostream& os, const SCovarianceMatrix& entry) {
+	os << '(' << entry.interval[0] << ", " << entry.interval[1] << "): ";
+	const auto& covariance = entry.scattering_covariance;
+	const int first_col = covariance.GetColLwb();
+	const int last_col = covariance.GetColUpb();
+	for(int row = covariance.GetRowLwb(); row <= covariance.GetRowUpb(); ++row) {
+		os << '\n';
+		for(int col = first_col; col <= last_col; ++col) {
+			if(col != first_col) os << "  ";
+			os << covariance(row, col);
+		}
+	}
+	os << '\n' << "intrinsic: "
+	   << fmt::format("{::.4g} [{}]", entry.intrinsic, magic_enum::enum_name(entry.unit));
+	return os;
+}
+
+std::ostream& operator<<(std::ostream& os, const SCovarianceMatrixSequence& entries) {
+	for(auto it = entries.per_charge.begin(); it != entries.per_charge.end(); ++it) {
+		if(it != entries.per_charge.begin()) os << "\n\n";
+		os << *it;
+	}
+	os << '\n' << "default intrinsic resolution: "
+	   << fmt::format("{:.4g} [{}]\n", entries.default_intrinsic,
+		magic_enum::enum_name(entries.default_intrinsic_unit));
+	os << fmt::format("detector_indices (tracking row to Cal FOOT index): {}",
+		entries.detector_indices);
+	return os;
 }
 
 namespace {
@@ -157,26 +193,159 @@ namespace {
 using FT = typename FLayerInfo::EntryXYUnderlyingType;
 constexpr int N_MEASUREMENTS = static_cast<int>(2 * NP);
 using Cov = CovarianceMatrix<FT, N_MEASUREMENTS>;
+using RootMatrix = CovarianceMatrix<double, N_MEASUREMENTS, Eigen::RowMajor>;
+using Resolutions = std::array<f64, N_MEASUREMENTS>;
 
-Cov cov_from_scov_single(const TMatrixDSym& scov) {
-	if(!scov.IsValid() || scov.GetNrows() != N_MEASUREMENTS || scov.GetNcols() != N_MEASUREMENTS)
-		ERROR("Expected a valid {}x{} FOOT covariance, got {}x{}.",
-			N_MEASUREMENTS, N_MEASUREMENTS, scov.GetNrows(), scov.GetNcols());
+LengthSiUnit parse_length_unit(const json& value, std::string_view context) {
+	const auto& name = value.get_ref<const std::string&>();
+	const auto unit = magic_enum::enum_cast<LengthSiUnit>(name);
+	if(!unit) {
+		// Maybe "um" got passed as "υm" with micron greek letter.
+		if(name == "υm")
+			return LengthSiUnit::um;
+		else
+			MND_THROW("Unknown intrinsic resolution unit '{}' for {}. Expected one of: {}",
+				name, context, magic_enum::enum_names<LengthSiUnit>());
+	}
+	return *unit;
+}
 
-	using RootMatrix = CovarianceMatrix<double, N_MEASUREMENTS, Eigen::RowMajor>;
-	return Eigen::Map<const RootMatrix>(scov.GetMatrixArray()).cast<FT>();
+f64 length_scale_to_mm(LengthSiUnit unit) {
+	switch(unit) {
+		case LengthSiUnit::mm: return 1.0;
+		case LengthSiUnit::um: return 1e-3;
+		case LengthSiUnit::nm: return 1e-6;
+	}
+	MND_THROW("Unknown intrinsic resolution unit: {}.", static_cast<i32>(unit));
+}
+
+SCovarianceMatrixSequence parse_covariance_setup(
+	const json& config,
+	const json& full_config,
+	const std::string& file_name // only used for debug information
+) {
+	if(!config.is_object())
+		MND_THROW("Expected a covariance object in '{}'.", file_name);
+
+	SCovarianceMatrixSequence result;
+	if(config.empty()) // Could be empty, in this case just hand-out an empty sequence.
+		return result;
+
+	try {
+		const auto& defaults = config.at("defaults").at("intrinsic");
+
+		result.default_intrinsic = defaults.at("value").get<f64>();
+		result.default_intrinsic_unit = parse_length_unit(defaults.at("unit"), file_name);
+		result.detector_indices = config.at("detector_indices").get<decltype(result.detector_indices)>();
+	} catch(const json::exception& e) {
+		MND_THROW("Invalid covariance metadata in '{}': {}", file_name, e.what());
+	}
+
+	if(!std::isfinite(result.default_intrinsic) || result.default_intrinsic < 0)
+		MND_THROW("Expected a finite, nonnegative default intrinsic resolution in '{}'.", file_name);
+
+	for(const auto& [key, value] : config.items()) {
+		if(key == "defaults" || key == "detector_indices") continue;
+		
+		const auto context = fmt::format("charge interval '{}' in '{}'", key, file_name); // Debug string.
+		[[maybe_unused]] const char* field = "scattering"; // Debug status, exception will output where.
+		try {
+			const auto& scattering = value.at("scattering");
+			
+			if(!scattering.is_array() || scattering.size() != N_MEASUREMENTS ||
+				!std::all_of(scattering.begin(), scattering.end(), [](const auto& row) {
+					return row.is_array() && row.size() == N_MEASUREMENTS;
+				})
+			) MND_THROW("Expected a {}x{} scattering matrix for {}.",
+				N_MEASUREMENTS, N_MEASUREMENTS, context);
+
+			const auto rows = scattering.get<std::array<Resolutions, N_MEASUREMENTS>>();
+			RootMatrix matrix {};
+			
+			for(int row = 0; row < N_MEASUREMENTS; ++row)
+				for(int col = 0; col < N_MEASUREMENTS; ++col)
+					matrix(row, col) = rows[row][col];
+
+			if(!matrix.allFinite() || matrix != matrix.transpose())
+				MND_THROW("Expected a finite, symmetric scattering matrix for {}.", context);
+
+			auto& entry = result.per_charge.emplace_back(
+				mnd::Interval<f64>::from(key).array(),
+				TMatrixDSym(N_MEASUREMENTS, matrix.data())
+			);
+
+			entry.intrinsic.fill(result.default_intrinsic);
+			entry.unit = result.default_intrinsic_unit;
+
+			const auto intrinsic = value.find("intrinsic");
+			if(intrinsic == value.end()) continue;
+
+			field = "intrinsic.value";
+			const auto& sigmas = intrinsic->at("value");
+			if(sigmas.is_string()) {
+				const auto& ion = sigmas.get_ref<const std::string&>();
+
+				field = "intrinsic.unit";
+				entry.unit = parse_length_unit(intrinsic->at("unit"), context);
+				if(entry.unit != LengthSiUnit::um)
+					MND_THROW("Referenced intrinsic resolutions for ion '{}' must use um for {}.",
+						ion, context);
+
+				field = "intrinsic.value";
+				const auto& pairs = full_config.at("values");
+				for(u32 pair = 0; pair < NP; ++pair) {
+					const auto pair_key = fmt::format("pair {}", pair + 1);
+					const auto& positions = pairs.at(pair_key).at("position");
+					const auto found = std::find_if(positions.begin(), positions.end(),
+						[&ion](const json& position) { return position.at("ion") == ion; });
+					
+					if(found == positions.end())
+						MND_THROW("Missing intrinsic resolution (key: '{}') for ion '{}' in {} for {}.",
+							field, ion, pair_key, context);
+
+					const auto& resolution = found->at("resolution");
+					entry.intrinsic[2 * pair] = resolution.at("u").get<f64>();
+					entry.intrinsic[2 * pair + 1] = resolution.at("v").get<f64>();
+				}
+				continue;
+			}
+
+			if(!sigmas.is_array() || (!sigmas.empty() && sigmas.size() != N_MEASUREMENTS))
+				MND_THROW("Expected {} to be an empty array or an array of {} resolutions for {}.",
+					field, N_MEASUREMENTS, context);
+			if(sigmas.empty()) continue;
+
+			entry.intrinsic = sigmas.get<Resolutions>();
+			field = "intrinsic.unit";
+			entry.unit = parse_length_unit(intrinsic->at("unit"), context);
+		} catch(const json::exception& e) {
+			MND_THROW("Invalid {} for {}: {}", field, context, e.what());
+		}
+	}
+	return result;
 }
 
 } // namespace
 
-std::unique_ptr<CovarianceMatrixSequence<NP>>
-cov_from_scov(const SCovarianceMatrixSequence& scm) {
-	auto result = std::make_unique<CovarianceMatrixSequence<NP>>();
-	for(const auto& item : scm) {
-		result->push_back(
-			mnd::Interval{item.interval},
-			cov_from_scov_single(item.covariance)
-		);
+CovarianceMatrixSequence<NP> cov_from_scov(const SCovarianceMatrixSequence& scm) {
+	CovarianceMatrixSequence<NP> result;
+	for(const auto& item : scm.per_charge) {
+		const auto interval = mnd::Interval{item.interval};
+		const auto& scattering = item.scattering_covariance;
+		if(!scattering.IsValid() || scattering.GetNrows() != N_MEASUREMENTS ||
+			scattering.GetNcols() != N_MEASUREMENTS)
+			MND_THROW("Expected a valid {}x{} scattering covariance for charge interval {}.",
+				N_MEASUREMENTS, N_MEASUREMENTS, interval);
+
+		Cov matrix = Eigen::Map<const RootMatrix>(scattering.GetMatrixArray()).cast<FT>();
+		const auto scale = length_scale_to_mm(item.unit);
+		for(int i = 0; i < N_MEASUREMENTS; ++i) {
+			const FT sigma = item.intrinsic[i] * scale;
+			if(!std::isfinite(sigma) || sigma < 0)
+				MND_THROW("Invalid intrinsic resolution at tracking row {} for charge interval {}.", i, interval);
+			matrix(i, i) += sigma * sigma;
+		}
+		result.push_back(interval, std::move(matrix));
 	}
 	return result;
 }
@@ -206,11 +375,10 @@ void TFOOTHitCont::Init(TDictInfo info) {
 	/* Single global to be shipped over to TFRSHitProc */
 	g_expert_target_z = _box.GetTargetZ();
 
-	CovarianceMatrixSequence<N_PAIRS> parsed_covariances;
 	constexpr const char* cv_key = "Covariance Setup";
 
 	if(it = info.find(cv_key); it != info.end()) {
-		auto j = ParseJSON(it->second);
+		const auto j = ParseJSON(it->second);
 		auto jit = j.find("values");
 		if(jit != j.end()) {
 			for(const auto& [k,v]: jit->items()) {
@@ -232,41 +400,20 @@ void TFOOTHitCont::Init(TDictInfo info) {
 		}
 
 		jit = j.find("covariance");
-		if(jit != j.end()) {
-			if(!jit->is_object())
-				ERROR("Expected a covariance object in '{}'.", it->second);
-
-			constexpr size_t n = 2 * N_PAIRS;
-			using Rows = std::array<std::array<f64, n>, n>;
-
-			for(const auto& [k,v] : jit->items()) {
-				const auto& values = v.at("value");
-				if(!values.is_array() || values.size() != n ||
-					!std::all_of(values.begin(), values.end(), [](const auto& row) {
-						return row.is_array() && row.size() == n;
-					}))
-					ERROR("Expected a {}x{} covariance for charge interval '{}' in '{}'.",
-						n, n, k, it->second);
-
-				const auto rows = values.get<Rows>();
-				auto& matrix = parsed_covariances.emplace_back(mnd::Interval<f64>::from(k)).second;
-				for(size_t i = 0; i < n; ++i)
-					for(size_t j = 0; j < n; ++j)
-						matrix(i,j) = rows[i][j];
-
-				if(!matrix.allFinite() || matrix != matrix.transpose())
-					ERROR("Expected a finite, symmetric covariance for charge interval '{}' in '{}'.",
-						k, it->second);
-			}
-
-			WARN("Covariances passed in. They are:\n{:n: .6e}\n", parsed_covariances);
-		}
+		if(jit != j.end())
+			g_foot_scov = parse_covariance_setup(*jit, j, it->second);
 	} else {
 		WARN("'{}' key not found for info ({}) passed to TFOOTHitCont::Init(). Not a problem. "
 			"Will just use all the defaulted values: {}\n", cv_key,
 			mnd::type_name<TDictInfo>(), cov_setup.back());
 	}
-	g_foot_covariances = std::move(parsed_covariances);
+	g_foot_cov = cov_from_scov(g_foot_scov);
+
+	if(g_foot_cov.size() != 0)
+		WARN("Covariance matrices for the fit ({}) :\n{:n: .6e}\n", 
+			styled("result of both scattering covariance (offdiag + diag) and detector specific resultion (diag)",
+				fmt::emphasis::bold),
+			mnd::upcast(g_foot_cov));
 }
 
 using FOOTParams = std::array<FOOTParam, 2>;
@@ -288,7 +435,7 @@ void TFOOTHitCont::Setup() {
 	box = RegisterObject<FOOTBoxParam>("box", _box);
 	setupName = RegisterObject<std::string>("distinctup_file", mnd::noop_fn<std::string>(), setup["file_name"].get_ref<const std::string&>());
 	geometry = RegisterObject<STrackingGeometry>("geometry", mnd::noop_fn<STrackingGeometry>(), STrackingGeometry{});
-	scov = RegisterObject<SCovarianceMatrixSequence>("covariance", mnd::noop_fn<SCovarianceMatrixSequence>(), SCovarianceMatrixSequence{});
+	scov = RegisterObject<SCovarianceMatrixSequence>("covariance", mnd::noop_fn<SCovarianceMatrixSequence>(), g_foot_scov);
 	qcov = RegisterObject<QCovs>("qcov", cov_setup); // copy ctor
 
 	cost_coeff = RegisterObject<A3>("cost_coeff", {}); // filled by Proc ctor
@@ -354,4 +501,5 @@ ClassImp(RNFOOTHit::Vertex);
 ClassImp(SFOOTLayerGeometry);
 ClassImp(STrackingGeometry);
 ClassImp(SCovarianceMatrix);
+ClassImp(SCovarianceMatrixSequence);
 ClassImp(FOOTQCov);

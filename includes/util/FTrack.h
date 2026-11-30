@@ -69,7 +69,7 @@ private:
  * My own wrapper hacks this by allowing a custom provided underlying 'sum-type' which has to
  * only implement a few constexpr methods and expose a value_type and that's basically it.
  * A simple "glorified" NAN abuser. TBH, it's probably a negligible runtime gain, but is cool AF NGL.
- * Templates are actually so beautiful.. ／人 ⌒ ‿‿ ⌒ 人＼ */
+ * TMP is actually so goated ... ／人 ⌒ ‿‿ ⌒ 人＼ */
 template<>
 class Option<track::Q> : public detail::OptionBase<Option<track::Q>, detail::TrackQ_> {
 	using base = detail::OptionBase<Option<track::Q>, detail::TrackQ_>;
@@ -258,13 +258,22 @@ template<typename Scalar, size_t N, int Options = 0>
 using CovarianceMatrix = Eigen::Matrix<Scalar, N, N, Options>;
 
 template<size_t N>
-using CovarianceMatrixSequence = mnd::KeyedSequence<
+struct CovarianceMatrixSequence : mnd::KeyedSequence<
 	mnd::Interval<f64>,
 	CovarianceMatrix<
 		typename FLayerInfo::EntryXYUnderlyingType, 2*N
 	>,
-	mnd::HasIdentity::Yes
->;
+	mnd::HasIdentity::No
+> {
+	using Base = mnd::KeyedSequence<
+		mnd::Interval<f64>,
+		CovarianceMatrix<
+			typename FLayerInfo::EntryXYUnderlyingType, 2*N
+		>,
+		mnd::HasIdentity::No
+	>; // needed for mnd::upcast API
+};
+// ^^^^ We use inheritance instead of type alias, so it can be forward declared.
 
 /* The sequence of FLayerInfo objects corresponding to subsequent layers, builds up design matrices which are
  * used in the "heaviest" part of the Kalman algorithm.
@@ -490,16 +499,22 @@ template <
 				mnd::static_for<2, Capacity+1>([&](auto K_) {
 					constexpr size_t K = decltype(K_)::value;
 					if(K != N) return;
-
-					const auto& cache = geom.cov_enabled_fit.template get<K>();
-					const auto& [by_charge, c] =
-				#ifdef MND_DEBUG_ENABLED
-					cache.get_from_mask(mask);
+	
+					// Fetch the cache first. We write out the explicit type to have clarity.
+					const auto& /* const DesignMatrixCov<Capacity, K>& */
+						cache = geom.cov_enabled_fit.template get<K>();
+					const auto& [by_charge, c] =   /* const std::pair<QRLSequence, OffsetVector>& */
+				#ifdef MND_DEBUG_ENABLED           /* QRLSequence == mnd::KeyedSequence< */
+						cache.get_from_mask(mask); /*   mnd::Interval<f64>, std::pair<Base::QR, LowerCholeskyInverse>> */
 				#else
-					cache.get_from_mask_unchecked(mask);
+						cache.get_from_mask_unchecked(mask);
 				#endif
 
-					const auto found = by_charge.get(q.mean());
+					/* Okay, so: I could be a scumbag and get back an identity matrix for a failed query,
+					 * but then I'd be caching it anyway. This way we simply default to the non cov-enabled fit
+					 * and call it a day. */
+					const auto found /* const mnd::Option< std::pair<Base::QR, LowerCholeskyInverse>* > */
+						= by_charge.get(q.mean()); /* AKA, returns an optional pointer. */
 					if(found.is_none()) {
 						retval = mnd::Some{get(geom)};
 						return;

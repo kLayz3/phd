@@ -115,7 +115,7 @@ int main(int argc, char* argv[]) {
 		max_cost_f = m->GetVal();
 		STrackingGeometry* stg;
 		get_obj(f, stg, "FOOT_geometry");
-		geometry = std::move( tg_from_stg(*stg) );
+		geometry = std::make_shared<TrackingGeometry<N_PAIRS>>( tg_from_stg(*stg) );
 
 		qcov = get_obj<FOOTQCovs>(f, "FOOT_qcov");
 	}
@@ -139,6 +139,14 @@ int main(int argc, char* argv[]) {
 				load(h.h2_diff_t[n], "h2_diff_t");
 			}
 		}
+
+		// The SCovarianceMatrix object must be null. Why?
+		// Because this program only makes sense if the full system is unweighted when fitted.
+		auto scov = get_obj<SCovarianceMatrixSequence>(f, "FOOT_covariance");
+		if(!scov->empty())
+			ERROR("Cannot proceed with valid foot_track_analysis if the covariance matrices are "
+				"in written. It is in the file: '{}', given as: \n{}\n",
+				fileNames[i], fmt::streamed(*scov));
 	}
 
 	struct TrackHistos {
