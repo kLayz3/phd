@@ -4,6 +4,7 @@
 #include "util/json_struct_def.hh"
 
 #include "TFOOTCalCont.h"
+#include "TMatrixDSym.h"
 
 class TH2I;
 
@@ -123,6 +124,7 @@ struct RNFOOTPair {
 
 	inline constexpr double GetZx() const noexcept { return static_cast<double>(zx); };
 	inline constexpr double GetZy() const noexcept { return static_cast<double>(zy); };
+
 
 	/* No need to clean z's. They are static for a sequence of files. */
 	inline void Clean() noexcept { x.clear(); y.clear(); }
@@ -250,7 +252,19 @@ struct STrackingGeometry {
 	ClassDef(STrackingGeometry, 1);
 };
 
+struct SCovarianceMatrix {
+	std::array<f64,2> interval;
+	TMatrixDSym covariance; // [mm^2], ordered u0, v0, u1, v1, ...
+
+	SCovarianceMatrix(const std::array<f64,2>& i, const TMatrixDSym& c) : interval(i), covariance(c) {}
+	SCovarianceMatrix() = default;
+	virtual ~SCovarianceMatrix() = default;
+	ClassDef(SCovarianceMatrix, 1);
+};
+using SCovarianceMatrixSequence = std::vector<SCovarianceMatrix>;
+
 std::unique_ptr<TrackingGeometry<RNFOOTHit::N_PAIRS>> tg_from_stg(const STrackingGeometry& );
+std::unique_ptr<CovarianceMatrixSequence<RNFOOTHit::N_PAIRS>> cov_from_scov(const SCovarianceMatrixSequence& );
 
 /* Each layer in the Kalman gives out 4 independent measurements:
  * (u, v, Qu, Qv). Where (u,v) gets converted to true lab coordinates (x,y) with the layer's
@@ -302,6 +316,7 @@ struct TFOOTHitCont : TContainer<RNFOOTHit> {
 	FOOTBoxParam* box;
 	std::array<FOOTParam, 2>* foot_param[N_PAIRS];
 	STrackingGeometry* geometry;
+	SCovarianceMatrixSequence* scov;
 
 	std::array<FOOTQCov, N_PAIRS>* qcov;
 
@@ -321,8 +336,8 @@ struct TFOOTHitCont : TContainer<RNFOOTHit> {
 		TH1I *h1_diff_q[N_PAIRS]; // Innovation in the difference: Qpair - Qpredicted
 		TH1I *h1_diff_r[N_PAIRS]; // Innovation in the difference: |vec(r)_pair - vec(r)_predicted|
 		TH1I *h1_diff_t[N_PAIRS]; // Innovation in the projected track's matching to upstream at target (distance)
-		
-		TH2I *h2_diff_q[N_PAIRS]; // Innovation in the difference: Qpair - Qpredicted *versus* (Qpair(x) - Qpair(y))
+
+		TH2I *h2_diff_q[N_PAIRS]; // Innovation in the difference: Qpair - Qpredicted versus Qpair(x) - Qpair(y)
 		TH2I *h2_diff_r[N_PAIRS]; // Innovation in the difference: vec(r)_pair - vec(r)_predicted
 		TH2I *h2_diff_t[N_PAIRS]; // Innovation in the projected track's matching to upstream at target (vector)
 	} full_rank, half_rank;

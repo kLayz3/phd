@@ -1,5 +1,7 @@
 #include "Telescope.hh"
 #include "TransportConfig.hh"
+#include "ExitLineResiduals.hh"
+#include <TFile.h>
 #include "util/MPhysics.h"
 #include "util/CLI.h"
 
@@ -35,7 +37,17 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <locale>
 #include <stdexcept>
+
+using namespace indicators;
+
+namespace {
+class EventCountPunctuation final : public std::numpunct<char> {
+	char do_thousands_sep() const override { return '\''; }
+	std::string do_grouping() const override { return "\3"; }
+};
+}
 
 namespace transport {
 struct Options {
@@ -43,7 +55,8 @@ struct Options {
 	std::string ion = "9C", output = "foot_transport.root";
 	double energy = 0, half_width = 48, x = 0, y = 0, ax = 0, ay = 0;
 	double beam_sigma_mm = 0, angle_sigma_mrad = 0, max_step_mm = 0.015;
-	int events = 1000, threads = 1;
+	G4int events = 10000, threads = 1;
+	u64 update_every = 1000;
 	long seed = 12345;
 	bool check = false, vacuum = false;
 	int A = 9, Z = 6;
@@ -130,9 +143,31 @@ public:
 };
 
 class EventAction final : public G4UserEventAction {
+	const u64 total;
+	const u64 update_every;
+
+	ProgressBar bar {
+		option::BarWidth{55},
+		option::Start{"["},
+		option::Fill{"="},
+		option::Lead{">"},
+		option::Remainder{" "},
+		option::End{"]"},
+		option::PostfixText{fmt::format(std::locale(std::locale::classic(), new EventCountPunctuation),
+			"Simulating transport through Si-telescope ({:L})", total)},
+		option::ForegroundColor{Color::yellow},
+		option::ShowPercentage{true},
+		option::ShowElapsedTime{true},
+		option::ShowRemainingTime{true},
+		option::FontStyles{std::vector{FontStyle::bold}}
+	};
 public:
+	EventAction(u64 count, u64 every)
+		: total(count), update_every(every) {}
+
 	EventData data;
 	void BeginOfEventAction(const G4Event*) override {data.planes = {};}
+	
 	void EndOfEventAction(const G4Event* event) override {
 		auto* a = G4AnalysisManager::Instance();
 		a->FillNtupleIColumn(0,event->GetEventID());
@@ -145,7 +180,8 @@ public:
 			for(double value: {p.x,p.y,p.z,p.ax,p.ay,p.energy,p.measurement})
 				a->FillNtupleDColumn(column++,p.present ? value : nan);
 		}
- 		a->AddNtupleRow();
+		a->AddNtupleRow();
+		mnd::PrintProgress(bar, event->GetEventID(), total, update_every);
 	}
 };
 
@@ -211,10 +247,13 @@ class Actions final : public G4VUserActionInitialization {
 	const Options& options;
 	const Geometry& geometry;
 public:
-	Actions(const Config& c,const Options& o,const Geometry& g) : config(c),options(o),geometry(g) {}
+	Actions(const Config& c, const Options& o, const Geometry& g)
+		: config(c),options(o),geometry(g) {}
+
 	void BuildForMaster() const override {SetUserAction(new RunAction(options));}
 	void Build() const override {
-		auto* event = new EventAction;
+		auto* event = new EventAction(options.events, options.update_every);
+
 		SetUserAction(event);
 		SetUserAction(new Generator(options,geometry,event->data));
 		SetUserAction(new RunAction(options));
@@ -238,6 +277,8 @@ int main(int argc,char** argv) {
 		->check(CLI::PositiveNumber);
 	add_logged_option(app,"--output", o.output, "ROOT output; companion .json records model inputs");
 	add_logged_option(app,"--events", o.events, "Number of primary events")
+		->check(CLI::PositiveNumber);
+	add_logged_option(app,"--update-every", o.update_every, "Progress bar updating frequency")
 		->check(CLI::PositiveNumber);
 	add_logged_option(app,"--threads", o.threads, "Number of Geant4 workers (requires an MT build)")
 		->check(CLI::PositiveNumber);
@@ -332,7 +373,7 @@ int main(int argc,char** argv) {
 
 	physics->RegisterPhysics(new G4StepLimiterPhysics);
 	manager->SetUserInitialization(physics);
-	manager->SetUserInitialization(new Actions(config,o,*geometry));
+	manager->SetUserInitialization(new Actions(config, o, *geometry));
 	manager->Initialize();
 
 	config.provenance["transport"]["actual_threads"] = manager->GetNumberOfThreads();
@@ -351,14 +392,72 @@ int main(int argc,char** argv) {
 		if(lv->GetName() != "World") lv->SetUserLimits(limits.get());
 	config.provenance["beam_entrance_z_mm"] = geometry->entrance;
 	
-	std::ofstream metadata(o.output + ".json");
-	if(!metadata) ERROR("Cannot open transport metadata output");
-	metadata << config.provenance.dump(4) << '\n'; metadata.close();
-	
-	if(!metadata) ERROR("Cannot write transport metadata");
-	
 	manager->BeamOn(o.events);
 	manager.reset();
+
+	TFile output(o.output.c_str(), "READ");
+	auto* tree = output.Get<TTree>("crossings");
+	if(!tree) ERROR("Missing crossings tree in {}", o.output);
+	tree->SetBranchStatus("*", 0);
+	ExitLineResiduals residuals(*tree, config.provenance);
+	for(Long64_t i = 0; i < tree->GetEntries(); ++i) {
+		if(tree->GetEntry(i) <= 0) ERROR("Cannot read transport entry {}", i);
+		residuals.fill();
+	}
+	tree->ResetBranchAddresses();
+	config.provenance["exit_line_complete_events"] = residuals.complete;
+	constexpr auto matrix_token = "__foot_covariance_rows__";
+	constexpr auto indices_token = "__foot_detector_indices__";
+	std::string matrix_json, indices_json;
+	if(residuals.complete >= 2) {
+		const auto matrix = residuals.covariance();
+		// The crossings are indexed by detector. The hit fit stacks u,v for each pair.
+		std::array<u32, N> detector_indices{};
+		for(u32 i = 0; i < N; ++i) {
+			const auto& plane = config.planes[i];
+			detector_indices[2*plane.pair + (plane.u ? 0 : 1)] = i;
+		}
+
+		matrix_json = "[\n";
+		for(size_t i = 0; i < N; ++i) {
+			std::array<double, N> row;
+			for(size_t j = 0; j < N; ++j) {
+				row[j] = matrix(detector_indices[i], detector_indices[j]);
+				if(!mnd::isfinite(row[j]))
+					ERROR("Nonfinite scattering covariance at tracking row {}, column {}.", i, j);
+			}
+			matrix_json += fmt::format("                [{: .4e}]{}\n",
+				fmt::join(row, ", "), i + 1 < N ? "," : "");
+		}
+		matrix_json += "            ]";
+		indices_json = fmt::format("[{}]", fmt::join(detector_indices, ", "));
+		const auto interval = fmt::format("{},{}", o.Z - 0.5, o.Z + 0.5);
+		config.provenance["covariance"][interval] = {
+			{"value", matrix_token},
+			{"detector_indices", indices_token},
+			{"note", "Exit-line scattering covariance [mm^2] in tracking order (u0,v0,u1,v1,...), without readout smearing"}
+		};
+	} else {
+		WARN("Only {} complete events; omitting the scattering covariance", residuals.complete);
+	}
+
+	auto metadata_json = config.provenance.dump(4);
+	if(!matrix_json.empty()) {
+		// Insert the fields that use a custom layout into the pretty-printed JSON.
+		auto insert_formatted = [&](const char* key, const char* token, const std::string& value) {
+			const auto marker = fmt::format(R"("{}": "{}")", key, token);
+			const auto pos = metadata_json.find(marker);
+			if(pos == std::string::npos) ERROR("Missing {} in transport metadata", key);
+			metadata_json.replace(pos, marker.size(), fmt::format(R"("{}": {})", key, value));
+		};
+		insert_formatted("value", matrix_token, matrix_json);
+		insert_formatted("detector_indices", indices_token, indices_json);
+	}
+
+	std::ofstream metadata(o.output + ".json");
+	metadata << metadata_json << '\n';
+	metadata.close();
+	if(!metadata) ERROR("Cannot write transport metadata");
 
 	tv.emplace_back(TimePoint("end"));
 	PrintElapsed<kSECOND>(std::move(tv));

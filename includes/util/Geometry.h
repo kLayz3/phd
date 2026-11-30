@@ -386,4 +386,4 @@ struct fmt::formatter<mnd::geom::Rectangle2D> : mnd::geom::detail::CoordinateFor
 	}
 };
 
-#include "GeometryImpl.hxx"
+#include "util/Geometry.txx"

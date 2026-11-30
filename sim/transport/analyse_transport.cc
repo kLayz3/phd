@@ -1,4 +1,5 @@
 #include "RtypesCore.h"
+#include "ExitLineResiduals.hh"
 
 #include "monad/monad.hxx"
 
@@ -195,18 +196,12 @@ int main(int argc, char** argv) {
 	auto* tree = file->Get<TTree>("crossings");
 	if(!tree) ERROR("Missing crossings tree");
 
-	std::array<int, 8> present{};
-	std::array<double, 8> measurement{};
+
 	std::array<std::unique_ptr<TH1D>, 8> hist;
 	tree->SetBranchStatus("*", 0);
+	transport::ExitLineResiduals exit_line(*tree, metadata);
 	for(u32 i=0; i<8; ++i) {
 		const auto prefix = fmt::format("d{}_", i);
-		for(const auto& name: {prefix+"present", prefix+"measurement_mm"})
-			tree->SetBranchStatus(name.c_str(), 1);
-		if(tree->SetBranchAddress((prefix+"present").c_str(), &present[i]) < 0 ||
-			tree->SetBranchAddress((prefix+"measurement_mm").c_str(), &measurement[i]) < 0)
-			ERROR("Invalid crossing branch");
-
 		const auto& bins = is_u[i] ? bins_u : bins_v;
 		const auto name = fmt::format("residual_{}{}", prefix, is_u[i] ? "u" : "v");
 		const auto title = fmt::format("Pair {} {} (d{});Measurement - prediction [mm];Count",
@@ -243,11 +238,12 @@ int main(int argc, char** argv) {
 		if(tree->GetEntry(event) <= 0) ERROR("Cannot read transport entry");
         mnd::PrintProgress(bar, event, nentries, 1000);
 		
+		exit_line.fill();
 		bool valid = true;
 		Eigen::Matrix<double, 8, 1> measured;
 		for(u32 i=0; i<8; ++i) {
-			valid &= present[i] && mnd::isfinite(measurement[i]);
-			measured(i) = measurement[i]+offsets(i);
+			valid &= exit_line.present[i] && mnd::isfinite(exit_line.measurement[i]);
+			measured(i) = exit_line.measurement[i]+offsets(i);
 		}
 		if(!valid) continue;
 		for(u32 i=0; i<8; ++i) measured(i) += normal(random)*sigma_um[i]*0.001;
@@ -275,6 +271,9 @@ int main(int argc, char** argv) {
 		{"fit_iterations",         4},
 		{"sigma_um",               sigma_um},
 		{"seed",                   seed},
+		{"exit_line_complete_events", exit_line.complete},
+		{"ion", metadata.at("ion")},
+		{"energy_per_u_MeV", metadata.at("transport").at("energy_per_u_MeV")},
 		{"four_pair_tracks",       accepted},
 		{"variance_response_rank", rank},
 		{"selection", "All finite four-pair transport events; no real-data charge gates, CKF pruning or final score cut"}
@@ -314,12 +313,14 @@ int main(int argc, char** argv) {
 		WARN("{}: core={:.6g} um; reference={:.6g} um\n", hist[i]->GetName(),
 			fitted ? fit.first[2]*1000 : NAN, reference*1000);
 		hist[i]->Write();
+		exit_line.hist[i]->Write();
 	}
 	auto write_matrix = [&](const char* name, const Matrix& value) {
 		TMatrixD matrix(8, 8);
 		for(u32 i=0; i<8; ++i) for(u32 j=0; j<8; ++j) matrix(i, j)=value(i, j);
 		matrix.Write(name);
 	};
+	if(exit_line.complete >= 2) exit_line.covariance().Write("exit_line_scattering_covariance_mm2");
 	write_matrix("residual_response", R);
 	write_matrix("variance_response", T);
 	if(accepted>1) write_matrix("residual_covariance_mm2", sum_cov/(accepted-1));

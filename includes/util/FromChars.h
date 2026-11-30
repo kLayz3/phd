@@ -98,4 +98,14 @@ bool parse(std::string_view v, T& out) {
 }
 bool parse(std::string_view, bool& );
 
+template<typename T>
+Option<T> string_to_scalar(std::string_view ) = delete;
+
+template<> inline Option<i32> string_to_scalar<i32>(std::string_view sv) { return stoi(sv); }
+template<> inline Option<u32> string_to_scalar<u32>(std::string_view sv) { return stou(sv); }
+template<> inline Option<f32> string_to_scalar<f32>(std::string_view sv) { return stof<f32>(sv); }
+template<> inline Option<f64> string_to_scalar<f64>(std::string_view sv) { return stof<f64>(sv); }
+template<> inline Option<long double> string_to_scalar<long double>(std::string_view sv) { return stof<long double>(sv); }
+
+
 } // namespace mnd

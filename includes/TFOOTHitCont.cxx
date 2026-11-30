@@ -1,13 +1,16 @@
 #include "TFOOTHitCont.h"
 
 #include "monad/monad.hxx"
+#include "util/FTrack.h"
 #include "util/JSONParser.h"
 #include "util/Geometry.h"
 #include "util/FloatHacks.hxx"
 #include "util/TextUtils.h"
+#include "util/EigenFormatting.hxx"
 
 #include "TParameter.h"
 #include "util/json_struct_def.hh"
+#include <algorithm>
 #include <memory>
 
 using json = nlohmann::json;
@@ -16,7 +19,32 @@ static nlohmann::json setup {};
 static std::array<FOOTQCov, RNFOOTHit::N_PAIRS> cov_setup;
 static FOOTBoxParam _box {};
 
+// Used by TFOOTHitProc after TFOOTHitCont::Init() has loaded the config.
+CovarianceMatrixSequence<RNFOOTHit::N_PAIRS> g_foot_covariances;
+
 double g_expert_target_z {};
+
+/* In general for generic Eigen formatting, implementing this fmt:: DSL is too much of
+ * a struggle.. I legit do not know how to do it. So now just keep it for the cov matrix.*/
+template<> struct fmt::formatter<
+	CovarianceMatrix<FLayerInfo::EntryXYUnderlyingType, 2*RNFOOTHit::N_PAIRS>
+> : fmt::formatter<double> {
+	using Matrix = CovarianceMatrix<FLayerInfo::EntryXYUnderlyingType, 2*RNFOOTHit::N_PAIRS>;
+
+	template<typename Context>
+	auto format(const Matrix& matrix, Context& ctx) const {
+		auto out = ctx.out();
+		for(Eigen::Index row = 0; row < matrix.rows(); ++row) {
+			if(row != 0) out = fmt::format_to(out, "\n");
+			for(Eigen::Index col = 0; col < matrix.cols(); ++col) {
+				if(col != 0) out = fmt::format_to(out, "  ");
+				ctx.advance_to(out);
+				out = fmt::formatter<double>::format(matrix(row, col), ctx);
+			}
+		}
+		return out;
+	}
+};
 
 bool RNFOOTPair::HasDataX() const noexcept {
     return mnd::get_bit<_DATA_PRESENT_BITINDEX>(zx);
@@ -120,32 +148,36 @@ tg_from_stg(const STrackingGeometry& stg) {
 		}
 	}
 
-	mnd::static_for<2, NP + 1>([&](auto K_) {
-		constexpr u32 K = decltype(K_)::value;
-		using DMatrix = DesignMatrix<NP, K>;
-		auto& cached = result->fit.template get<K>();
+	result->init();
+	return result;
+}
 
-		for(u32 index = 0; index < DMatrix::n_combinations; ++index) {
-			typename DMatrix::Matrix matrix;
-			typename DMatrix::Vector offsets;
-			const u32 mask = mnd::combi::combo_lookup_table<NP, K>[index];
-			Eigen::Index row = 0;
-			for(u32 i = 0; i < NP; ++i) {
-				if(mask & (u32{1} << i)) {
-					matrix.template middleRows<2>(row) = result->layer[i].A;
-					offsets.template segment<2>(row) = result->layer[i].dxy;
-					row += 2;
-				}
-			}
+namespace {
 
-			auto& parameters = cached.lookup_table[index];
-			parameters.first.compute(matrix);
-			parameters.second = offsets;
-			if(parameters.first.rank() != 4)
-				ERROR("tg_from_stg(): rank() !=4 for mask {:#08x}.", mask);
-		}
-	});
+using FT = typename FLayerInfo::EntryXYUnderlyingType;
+constexpr int N_MEASUREMENTS = static_cast<int>(2 * NP);
+using Cov = CovarianceMatrix<FT, N_MEASUREMENTS>;
 
+Cov cov_from_scov_single(const TMatrixDSym& scov) {
+	if(!scov.IsValid() || scov.GetNrows() != N_MEASUREMENTS || scov.GetNcols() != N_MEASUREMENTS)
+		ERROR("Expected a valid {}x{} FOOT covariance, got {}x{}.",
+			N_MEASUREMENTS, N_MEASUREMENTS, scov.GetNrows(), scov.GetNcols());
+
+	using RootMatrix = CovarianceMatrix<double, N_MEASUREMENTS, Eigen::RowMajor>;
+	return Eigen::Map<const RootMatrix>(scov.GetMatrixArray()).cast<FT>();
+}
+
+} // namespace
+
+std::unique_ptr<CovarianceMatrixSequence<NP>>
+cov_from_scov(const SCovarianceMatrixSequence& scm) {
+	auto result = std::make_unique<CovarianceMatrixSequence<NP>>();
+	for(const auto& item : scm) {
+		result->push_back(
+			mnd::Interval{item.interval},
+			cov_from_scov_single(item.covariance)
+		);
+	}
 	return result;
 }
 
@@ -174,6 +206,7 @@ void TFOOTHitCont::Init(TDictInfo info) {
 	/* Single global to be shipped over to TFRSHitProc */
 	g_expert_target_z = _box.GetTargetZ();
 
+	CovarianceMatrixSequence<N_PAIRS> parsed_covariances;
 	constexpr const char* cv_key = "Covariance Setup";
 
 	if(it = info.find(cv_key); it != info.end()) {
@@ -197,11 +230,43 @@ void TFOOTHitCont::Init(TDictInfo info) {
 				}
 			}
 		}
+
+		jit = j.find("covariance");
+		if(jit != j.end()) {
+			if(!jit->is_object())
+				ERROR("Expected a covariance object in '{}'.", it->second);
+
+			constexpr size_t n = 2 * N_PAIRS;
+			using Rows = std::array<std::array<f64, n>, n>;
+
+			for(const auto& [k,v] : jit->items()) {
+				const auto& values = v.at("value");
+				if(!values.is_array() || values.size() != n ||
+					!std::all_of(values.begin(), values.end(), [](const auto& row) {
+						return row.is_array() && row.size() == n;
+					}))
+					ERROR("Expected a {}x{} covariance for charge interval '{}' in '{}'.",
+						n, n, k, it->second);
+
+				const auto rows = values.get<Rows>();
+				auto& matrix = parsed_covariances.emplace_back(mnd::Interval<f64>::from(k)).second;
+				for(size_t i = 0; i < n; ++i)
+					for(size_t j = 0; j < n; ++j)
+						matrix(i,j) = rows[i][j];
+
+				if(!matrix.allFinite() || matrix != matrix.transpose())
+					ERROR("Expected a finite, symmetric covariance for charge interval '{}' in '{}'.",
+						k, it->second);
+			}
+
+			WARN("Covariances passed in. They are:\n{:n: .6e}\n", parsed_covariances);
+		}
 	} else {
 		WARN("'{}' key not found for info ({}) passed to TFOOTHitCont::Init(). Not a problem. "
 			"Will just use all the defaulted values: {}\n", cv_key,
 			mnd::type_name<TDictInfo>(), cov_setup.back());
 	}
+	g_foot_covariances = std::move(parsed_covariances);
 }
 
 using FOOTParams = std::array<FOOTParam, 2>;
@@ -223,7 +288,9 @@ void TFOOTHitCont::Setup() {
 	box = RegisterObject<FOOTBoxParam>("box", _box);
 	setupName = RegisterObject<std::string>("distinctup_file", mnd::noop_fn<std::string>(), setup["file_name"].get_ref<const std::string&>());
 	geometry = RegisterObject<STrackingGeometry>("geometry", mnd::noop_fn<STrackingGeometry>(), STrackingGeometry{});
+	scov = RegisterObject<SCovarianceMatrixSequence>("covariance", mnd::noop_fn<SCovarianceMatrixSequence>(), SCovarianceMatrixSequence{});
 	qcov = RegisterObject<QCovs>("qcov", cov_setup); // copy ctor
+
 	cost_coeff = RegisterObject<A3>("cost_coeff", {}); // filled by Proc ctor
 	max_cost = RegisterObject<TParameter<double>>("max_cost", mnd::noop_fn<TParameter<double>>(), NAN); // filled by Proc ctor
 	max_cost_f = RegisterObject<TParameter<double>>("max_cost_f", mnd::noop_fn<TParameter<double>>(), NAN); // filled by Proc ctor
@@ -286,4 +353,5 @@ ClassImp(RNFOOTHit::Vertex);
 
 ClassImp(SFOOTLayerGeometry);
 ClassImp(STrackingGeometry);
+ClassImp(SCovarianceMatrix);
 ClassImp(FOOTQCov);

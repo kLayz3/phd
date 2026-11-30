@@ -47,8 +47,8 @@
  * into one of the bit-patterns, thus reducing it to exactly sizeof(T).
  * This is kinda cool to keep the cache playground tidy and packed. */
 /* NOTE: No bool operator, unlike STL optional. This is to keep the intent very explicit in the code.
- * NOTE: No direct assignment supported, a'la Rust. `mnd::Option<i32> i = 32;` is a compiler error!
- * Right side needs to be explicitly wrapped as `Some{i32}` .
+ * NOTE: No direct assignment supported, a'la Rust. `mnd::Option<i32> i = 42;` is a compiler error!
+ * Right side needs to be explicitly wrapped as `Some{42}` .
  * It compiles down efficiently to a single optimised store though. */
 
 namespace mnd {
@@ -75,9 +75,9 @@ using remove_cvref_t = typename remove_cvref<T>::type;
 #endif // __cplusplus >= 202002L
 
 template<typename L, typename R, typename = void>
-struct is_comparable : std::false_type {};
+struct is_equatable : std::false_type {};
 template<typename L, typename R>
-struct is_comparable<L, R, std::void_t<
+struct is_equatable<L, R, std::void_t<
 	decltype(std::declval<L>() == std::declval<R>())
 >> : std::is_convertible<
 	decltype(std::declval<L>() == std::declval<R>()),
@@ -339,7 +339,7 @@ public:
 		typename R,
 		typename U = typename R::value_type,
 		typename = std::enable_if_t<
-			type_traits::is_comparable<const T&, const U&>::value
+			type_traits::is_equatable<const T&, const U&>::value
 		>
 	> constexpr bool operator==(const OptionBase<D,R>& rhs) const {
 		if(is_some() && rhs.is_some())
@@ -352,7 +352,7 @@ public:
 		typename R,
 		typename U = typename R::value_type,
 		typename = std::enable_if_t<
-			type_traits::is_comparable<const T&, const U&>::value
+			type_traits::is_equatable<const T&, const U&>::value
 	>> constexpr bool operator!=(const OptionBase<D,R>& rhs) const {
 		return !(*this == rhs);
 	}

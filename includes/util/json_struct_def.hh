@@ -98,7 +98,7 @@
 	\
 	/* Structured binding stuff. */ \
 	namespace std { \
-		template<> struct tuple_size<TYPE> : integral_constant<size_t, N+1> {};	\
+		template<> struct tuple_size<TYPE> : integral_constant<size_t, N+1> {}; \
 	} \
 	/* De/serialization API. */ \
 	template<std::size_t I> \

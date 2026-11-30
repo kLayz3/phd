@@ -15,7 +15,6 @@
 #include "util/Geometry.h"
 #include "util/HitMatrix.hxx"
 #include "util/FloatHacks.hxx"
-#include "util/Combinatorics.hxx"
 
 static constexpr u32 N_PAIRS = TFOOTHitCont::N_PAIRS;
 using namespace mnd::geom;
@@ -25,7 +24,13 @@ extern thread_local Line3D g_upstream_track; // extern'ed from `includes/TFRSHit
 /* These following values are assigned only once; at the TFOOTHitProc ctor.
  * Later access is read-only, as such safe to be non thread_local. */
 static std::array<Eigen::Vector2d, N_PAIRS> refl; // +-1 based on the on each of the `orientation` params
+
+/* Main static Lechonk piece of information. Holds all the precalculated QR's for different combinations
+ * it can encounter both during Kalman search and later during cov-enabled fitting. */
 static TrackingGeometry<N_PAIRS> geometry;
+
+/* Extern'ed from TFOOTHitCont.cxx, representing the 'bare' 8x8 covariances as parsed from the cov JSON file. */
+extern CovarianceMatrixSequence<RNFOOTHit::N_PAIRS> g_foot_covariances;
 
 /* 9Be target's centre in the FOOT coordinates, where its downstream edge is placed at TARGET_Z */
 static double target_centre;
@@ -199,7 +204,8 @@ void TFOOTHitProc::AssignParameters() {
 	MND_ASSERT(i == N_PAIRS && "Paranoia V2");
 	SetFitConversionMatrices();
 
-	*out.geometry = stg_from_tg(geometry);
+	*out.geometry = stg_from_tg(::geometry);
+	*out.scov = scov_from_cov(g_foot_covariances);
 
 	::target_centre = TARGET_Z - out.box->target.Width() / 2.0;
 
@@ -253,7 +259,7 @@ void TFOOTHitProc::SetPairConversionMatrices(
 	               py.R();
 }
 
-STrackingGeometry TFOOTHitProc::stg_from_tg(const TrackingGeometry<N_PAIRS>& tg) {
+STrackingGeometry stg_from_tg(const TrackingGeometry<N_PAIRS>& tg) {
 	STrackingGeometry result;
 	
 	for(u32 i = 0; i < N_PAIRS; ++i) {
@@ -270,49 +276,21 @@ STrackingGeometry TFOOTHitProc::stg_from_tg(const TrackingGeometry<N_PAIRS>& tg)
 	return result;
 }
 
+SCovarianceMatrixSequence scov_from_cov(const CovarianceMatrixSequence<RNFOOTHit::N_PAIRS>& cov) {
+	constexpr int n_measurements = 2*N_PAIRS;
+	using RootMatrix = CovarianceMatrix<double, n_measurements, Eigen::RowMajor>;
+
+	SCovarianceMatrixSequence result;
+	result.reserve(cov.size());
+	for(const auto& [interval, matrix] : cov) {
+		const RootMatrix row_major = matrix.cast<double>();
+		result.emplace_back(interval.array(), TMatrixDSym(n_measurements, row_major.data()));
+	}
+	return result;
+}
+
 void TFOOTHitProc::SetFitConversionMatrices() {
-	constexpr static u32 N = N_PAIRS;
-	auto& g_fits_lookup_table = geometry.fit;
-	static_assert(g_fits_lookup_table.size() == N, "Paranoia");
-
-	mnd::static_for<2, N_PAIRS+1>( [&](const auto K_) {
-		constexpr u32 K = decltype(K_)::value;
-		constexpr u32 n_combos = (u32)mnd::combi::n_choose_k(N,K);
-		
-		using DMatrix = DesignMatrix<N,K>;
-		DMatrix& dm = g_fits_lookup_table.get<K>();
-
-		static_assert(n_combos == DMatrix::n_combinations);
-		
-		for(u32 icombo = 0; icombo < n_combos; ++icombo) {
-			typename DMatrix::Matrix underlying_matrix {};
-			typename DMatrix::Vector offset_vector {};
-			
-			const u32 mask = mnd::combi::combo_lookup_table<N, K>[icombo];
-			Eigen::Index row = 0;
-			for(u32 i=0; i<N; ++i) {
-				if(mask & (1U << i)) {
-					underlying_matrix.template middleRows<2>(row) =
-						geometry.layer[i].A;
-					offset_vector.template middleRows<2>(row) =
-						geometry.layer[i].dxy;
-					row += 2;
-				}
-			}
-			if(row != 2*K)
-				ERROR("N={}, K={}, row={} => check row == 2*K failed, e.g. the "
-					"underlying_matrix for QR is entirely wrong.\n", N, K, (u32)row);
-
-			auto& qr = dm.lookup_table[icombo].first;
-			qr.compute(underlying_matrix);
-			
-			dm.lookup_table[icombo].second = offset_vector;
-
-			if(qr.rank() != 4)
-				ERROR("Rank-deficient geometry for mask {:#08x}. QR decomposition failed. "
-					"Are the parameters fine or degenerate for this case.. ?", mask);
-		}
-	});
+	geometry.init();
 }
 
 TFOOTHitProc::TFOOTHitProc (

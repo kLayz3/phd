@@ -46,10 +46,7 @@ static bool is_word(std::string_view text) {
 	return std::regex_match(text.begin(), text.end(), re);
 }
 
-/* Returns the position of where the corresponding closing brace should be.
- * NOTE that the text view must be left at the exact placement of the bracket!
- * If the closing bracket is not found. Returns std::string_view::npos. */
-static size_t find_balanced_brace(std::string_view text) {
+size_t mnd::find_balanced_brace(std::string_view text) {
 	if(text.size() < 2)
 		MND_THROW("Text is: '{}', with not enough size to have two matching brace?",
 			text);

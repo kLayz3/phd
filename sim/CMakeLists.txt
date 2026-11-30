@@ -20,7 +20,7 @@ target_sources(foot_transport PRIVATE
     ../includes/util/MPhysics.cxx ../includes/util/Geometry.cxx
     ../includes/util/FromChars.cxx ../includes/util/TextUtils.cxx)
 target_include_directories(foot_transport PRIVATE ../includes/monad/indicators/include)
-target_link_libraries(foot_transport PRIVATE ROOT::Core)
+target_link_libraries(foot_transport PRIVATE ROOT::Core ROOT::Tree ROOT::Hist ROOT::Matrix)
 
 # ROOT-only postprocessing: Geant4 need not be rerun for trial resolutions.
 add_executable(analyse_transport transport/analyse_transport.cc

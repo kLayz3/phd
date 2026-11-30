@@ -70,6 +70,10 @@ energy-weighted strip centroid. Keep the distinction when modelling response.
 `OUTPUT.root.json` records the setup file path, resolved planes and material stack,
 isotope masses, seed, source settings, material scope and
 step limit. Existing output/metadata files are rejected rather than overwritten.
+
+`covariance[interval].value` stores the exit-line scattering covariance in mm²
+in tracking order `(u0, v0, u1, v1, …)`. The accompanying `detector_indices`
+maps each row and column to its physical detector index `N` in `planes`.
 Parent output directories must already exist.
 
 ## Validation and next analysis step
@@ -98,7 +102,7 @@ From the repository root:
 
 ```sh
 root -l 'sim/transport/draw_transport.C("transport_9C.root")'
-# Optional four-page PDF, also usable in batch mode:
+# Optional multipage PDF, also usable in batch mode:
 root -l -b -q 'sim/transport/draw_transport.C("transport_9C.root", "transport.pdf")'
 ./sim/draw_transport.fish transport_9C.root
 ```
@@ -109,6 +113,17 @@ all eight midplanes, accumulated x/y slope changes relative to the generated
 entrance direction, and energy loss between the first and last midplanes.
 Detector labels use physical indices d0..d7. The angular labels express slope
 differences times 1000, approximating projected angles in mrad near the beam axis.
+
+With the matching `.root.json` alongside the ROOT input, the last two pages show
+eight scattering-only residual distributions and their covariance in physical
+detector order d0..d7. For each particle, the reference is its generated entrance
+line, continued through the vacuum gap from the downstream target face. At each
+silicon midplane the residual is the true crossing minus that line's prediction,
+projected onto the detector's own readout axis (mm). Each histogram uses all
+finite crossings for that detector. The covariance uses only events with eight
+finite crossings, includes the full tails, and uses the sample denominator
+`n - 1`. At least two complete events are required for the covariance page.
+Each transport input gives a separate estimate for its ion and energy.
 
 ## analyse_transport: leave-one-pair-out residuals with the analysis binning
 
@@ -148,3 +163,9 @@ summary. The mapping satisfies `residual = R * (measurement + offset)` and
 `Var(residual)[i] = sum_j T[i,j] * detector_variance[j] + scattering_variance[i]`.
 The variance response rank is reported as a diagnostic, not a guarantee that all
 eight detector variances can be estimated accurately from core widths.
+
+The output also stores the eight unsmeared `exit_line_residual_d{0..7}_mm`
+histograms and the symmetric ROOT matrix `exit_line_scattering_covariance_mm2`
+when at least two complete events are available. These are computed before
+applying `--sigma-um`. The `analysis_summary` records the complete event count,
+ion, and energy per nucleon for this estimate.

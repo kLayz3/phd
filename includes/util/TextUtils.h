@@ -112,6 +112,11 @@ inline constexpr std::string_view trim(std::string_view sv) noexcept {
 }
 void trim(std::string& ) noexcept;
 
+/* Returns the position of where the corresponding closing brace should be.
+ * NOTE that the text view must be left at the exact placement of the bracket!
+ * If the closing bracket is not found. Returns std::string_view::npos. */
+size_t find_balanced_brace(std::string_view );
+
 } // namespace mnd
 
 /* Small DSL to properly tokenize and parse SECTION(name) { ... } blocks

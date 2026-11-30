@@ -172,8 +172,6 @@ struct TFOOTHitProc : TProcessor <
 	void ValidateParameters();
 	void AssignParameters();
 
-	STrackingGeometry stg_from_tg(const TrackingGeometry<N_PAIRS>& );
-
 #ifdef MND_FOOTTRACK_DEBUG
 	void ReplayCostCalculation(const DAG::DAGPath& ) noexcept;
 	mnd::Maybe<FHitMatrix::RawHitPairRef> GetHitFromPath(size_t, const DAG::DAGPath& ) const;
@@ -196,3 +194,5 @@ struct TFOOTHitProc : TProcessor <
 	void PoisonEntriesFromHMs(const DAG::DAGPath&) noexcept;
 };
 
+STrackingGeometry stg_from_tg(const TrackingGeometry<RNFOOTHit::N_PAIRS>& );
+SCovarianceMatrixSequence scov_from_cov(const CovarianceMatrixSequence<RNFOOTHit::N_PAIRS>& );

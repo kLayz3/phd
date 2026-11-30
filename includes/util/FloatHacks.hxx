@@ -18,7 +18,7 @@
 
 /* Sadly, none of the functions are constexpr. Only in C++20 with std::bit_cast is
  * it generally constexpr. Before that gotta use compiler intrinsics e.g.
- * __builtin_bit_cast(double, payload); */
+ * __builtin_bit_cast(double, payload); but even then, the std::memcpy is not constexpr. */
 
 #include <cstring>
 #include "monad/accessories/primitives.hxx"

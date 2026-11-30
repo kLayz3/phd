@@ -16,6 +16,7 @@
 #include "util/Geometry.h"
 #include "util/DirectedAGraph.hxx"
 #include "util/Option.hxx"
+#include "util/Interval.hxx"
 
 #include "../Eigen.h"
 
@@ -208,7 +209,6 @@ static_assert(sizeof(Option<::FTrack>) == sizeof(::FTrack));
 
 } // namespace mnd
 
-/* Static information about a FOOT layer, namely its geometry: zx,zy, θx,θy */
 struct FLayerInfo {
 	using Entry = mnd::hm::Data;
 	using EntryXYUnderlyingType = Entry::xy_underlying_type; // double | long double
@@ -238,72 +238,152 @@ struct FLayerInfo {
 	/* This doesn't touch or evaluate any of the underlying mutable cache entries. So it is perfectly const.
 	 * Evaluate the ftrack vector normal repr: ν = (x0, ax, y0, ay)ᵀ, and charge combinator's mean from
 	 * the sequence (q1,q2,..) into "prediction" for this layers' measurement ((u,v),Q). */
-	inline Prediction prediction(const FTrack& ft) const noexcept {
-		const auto nl = ft.l.normal();
-		static_assert(mnd::size<decltype(nl)>() == 4, "Normal representation must be statically sized with 4 elements.");
-
-		Eigen::Map<const Eigen::Vector4d> mapv = Eigen::Map<const Eigen::Vector4d>{ nl.data() };
-
-		return {
-			.p = A*mapv - dxy,
-			.q = ft.q.mean()
-		};
-	}
+	Prediction prediction(const FTrack& ) const noexcept;
 };
 
+/* Since different charges can scatter by different amounts. We keep a sequence of covariance matrices here.
+ * Each one of them is key'ed by the range of charge values they accept.
+ * This complete instance is parsed by the input parameters.
+ * In our case, there are NLayers = 4, so total number is N=8 detectors. The two covariance-matrix is therefore:
+ * ∑ = ( Var(m0|m0) , Var(m0|m1) , Var(m0|m2) , Var(m0|m3), Var(m0|m4) , Var(m0|m5) , Var(m0|m6) , Var(m0|m7)
+ *       Var(m1|m0) , Var(m1|m1) , Var(m1|m2) , Var(m1|m3), Var(m1|m4) , Var(m1|m5) , Var(m1|m6) , Var(m1|m7)
+ *       Var(m2|m0) , Var(m2|m1) , Var(m2|m2) , Var(m2|m3), Var(m2|m4) , Var(m2|m5) , Var(m2|m6) , Var(m2|m7)
+ *       Var(m3|m0) , Var(m3|m1) , Var(m3|m2) , Var(m3|m3), Var(m3|m4) , Var(m3|m5) , Var(m3|m6) , Var(m3|m7)
+ *       Var(m4|m0) , Var(m4|m1) , Var(m4|m2) , Var(m4|m3), Var(m4|m4) , Var(m4|m5) , Var(m4|m6) , Var(m4|m7)
+ *       Var(m5|m0) , Var(m5|m1) , Var(m5|m2) , Var(m5|m3), Var(m5|m4) , Var(m5|m5) , Var(m5|m6) , Var(m5|m7)
+ *       Var(m6|m0) , Var(m6|m1) , Var(m6|m2) , Var(m6|m3), Var(m6|m4) , Var(m6|m5) , Var(m6|m6) , Var(m6|m7)
+ *       Var(m7|m0) , Var(m7|m1) , Var(m7|m2) , Var(m7|m3), Var(m7|m4) , Var(m7|m5) , Var(m7|m6) , Var(m7|m7) )
+ * This is needed for the weighted fit at the end. */
+template<typename Scalar, size_t N, int Options = 0>
+using CovarianceMatrix = Eigen::Matrix<Scalar, N, N, Options>;
+
+template<size_t N>
+using CovarianceMatrixSequence = mnd::KeyedSequence<
+	mnd::Interval<f64>,
+	CovarianceMatrix<
+		typename FLayerInfo::EntryXYUnderlyingType, 2*N
+	>,
+	mnd::HasIdentity::Yes
+>;
+
 /* The sequence of FLayerInfo objects corresponding to subsequent layers, builds up design matrices which are
- * used in the "heaviest" part of the Kalman algorithm. Nice thing is that
- * all these matrices can be mostly calculated up front and looked up at main runtime. */
+ * used in the "heaviest" part of the Kalman algorithm.
+ * Nice thing is that all these matrices can be mostly calculated up front and looked up at main runtime. */
+
 template<size_t N, size_t K>
-struct DesignMatrix {
+struct IndexLookupTable {
+	static_assert(K <= N);
+	using Scalar = typename FLayerInfo::EntryXYUnderlyingType;
 	using Matrix = Eigen::Matrix<
-		typename FLayerInfo::EntryXYUnderlyingType,
-		2*K, 4
+		Scalar, 2*K, 4 // 4 since the track is described by 4 degrees of freedom: (x0,ax,y0,ay)
 	>;
 	using QR = Eigen::ColPivHouseholderQR<Matrix>;
-	using Vector = Eigen::Vector<
-		typename FLayerInfo::EntryXYUnderlyingType,
-		2*K
+	using OffsetVector = Eigen::Vector<
+		Scalar, 2*K
 	>;
 
-	constexpr static size_t n_combinations = mnd::combi::n_choose_k(N,K);
-	constexpr static auto index_lookup_table = /* size is 2 pow k */
-		mnd::combi::combo_index_table<N,K>;
+	constexpr static size_t n_combinations = ::mnd::combi::n_choose_k(N, K);
+	constexpr static auto table = /* size is 2 pow k , table is queried with a bitmask. */
+		::mnd::combi::combo_index_table<N, K>;
+};
 
-	std::array<
-		std::pair<QR,Vector>, n_combinations
-	> lookup_table;
+template<
+	size_t N, /* Total number of layers in the experiment: in our case: 4 */
+	size_t K, /* Currently selected number of layers, at the specific point in the problem, in our case: 3|4. */
+	typename Derived
+> struct DesignMatrixBase : IndexLookupTable<N,K> {
+	using IT = IndexLookupTable<N,K>;
 
 	constexpr decltype(auto) get_from_mask(u32 mask) const noexcept {
-		if(mask >= mnd::size(index_lookup_table))
-			ERROR("DesignMatrix::get_from_mask() : invalid access: {} > {}.", mask, mnd::size(index_lookup_table));
-		u32 retval =  index_lookup_table[mask];
+		if(mask >= mnd::size(IT::table))
+			ERROR("DesignMatrixBase::get_from_mask() : invalid access: {} > {}.", mask, mnd::size(IT::table));
+		u32 retval =  IT::table[mask];
 		if(retval == mnd::combi::invalid)
-			ERROR("DesignMatrix::get_from_mask() : invalid combination 0x{:08x} yields index -1.", mask);
+			ERROR("DesignMatrixBase::get_from_mask() : invalid combination 0x{:08x} yields index -1.", mask);
 		
-		return lookup_table[retval];
+		return static_cast<const Derived&>(*this).table[retval];
 	}
 	/* Does not check for any bounds. */
 	constexpr decltype(auto) get_from_mask_unchecked(u32 mask) const noexcept {
-		return lookup_table[index_lookup_table[mask]];
+		return static_cast<const Derived&>(*this).table[IT::table[mask]];
 	}
 };
+
+template<
+	size_t N, /* Total number of layers in the experiment: in our case: 4 */
+	size_t K  /* Currently selected number of layers, at the specific point in the problem, in our case: 3|4. */
+> struct DesignMatrix : DesignMatrixBase<N,K, DesignMatrix<N,K>> {
+	using Self = DesignMatrix<N,K>;
+	using Base = DesignMatrixBase<N,K, Self>;
+
+	std::array<
+		std::pair<
+			typename Base::QR,
+			typename Base::OffsetVector
+		>, Base::IT::n_combinations
+	> table;
+
+	/* Is just called by the main TrackingGeometry::init */
+	void init(std::array<FLayerInfo, N> const& );
+};
+
+/* This is tricky. For the final fit, the covariance-matrix we choose depends on the
+ * charge of the track when it is sampled. E.g., for this specific K layers, it is constructed by stitching-up
+ * blocks from the full covariance matrices. Each cov-matrix has its own QR decomposition in this case. */
+template<
+	size_t N, /* Total number of layers in the experiment: in our case: 4 */
+	size_t K  /* Currently selected number of layers, at the specific point in the problem, in our case: 3|4. */
+> struct DesignMatrixCov : DesignMatrixBase<N,K, DesignMatrixCov<N,K>> {
+	using Self = DesignMatrixCov<N,K>;
+	using Base = DesignMatrixBase<N,K, Self>;
+
+	using LowerCholeskyInverse = Eigen::Matrix<
+		typename Base::IT::Scalar,
+		2*K, 2*K
+	>;
+
+	/* Both the Base::QR and LowerCholeskyInverse depend on charge, e.g. have more than 1 entry
+	 * which depends on the combination, and depends on charge! */
+	using QRLSequence = mnd::KeyedSequence <
+		mnd::Interval<f64>,
+		std::pair<
+			typename Base::QR,
+			LowerCholeskyInverse
+		>,
+		mnd::HasIdentity::No
+	>;
+	std::array<
+		std::pair<
+			QRLSequence,
+			typename Base::OffsetVector
+		>, Base::IT::n_combinations
+	> table;
+	
+	/* Is just called by the main TrackingGeometry::init */
+	void init(std::array<FLayerInfo, N> const& , CovarianceMatrixSequence<N> const & );
+};
+
 template<size_t N> struct DesignMatrix<N,0> {};
 template<size_t N> struct DesignMatrix<N,1> {};
-/* First two specs <0> and <1> not rly used but define them anyway. */
+template<size_t N> struct DesignMatrixCov<N,0> {};
+template<size_t N> struct DesignMatrixCov<N,1> {};
+/* First two specs <0> and <1> not rly used but specialize them anyway, to be thrown away. */
 
-template<size_t N>
-struct DesignMatrixCache {
+/* Cache all the design matrices, for the experiment specific number of layers `N` */
+template<
+	size_t N,
+	template<size_t, size_t> typename DMatrix
+> struct DesignMatrixCache {
 	static_assert(N >= 2);
 	constexpr static size_t n_layers = N;
 
 private:
 	template<size_t... Is>
-	static auto tuple_type(std::index_sequence<Is...> ) -> std::tuple<DesignMatrix<N, Is>...>;
+	static auto tuple_type(std::index_sequence<Is...> ) -> std::tuple<DMatrix<N, Is>...>;
 
 	using Storage = decltype( tuple_type(std::make_index_sequence<N+1>{}) );
 
-    Storage subsets;
+	Storage subsets;
 
 public:
 	template<size_t K>
@@ -321,11 +401,16 @@ public:
 };
 
 /* Only type really exported to be the static container.
- * *One ring to hold them all*. */
-template<size_t Nlayers>
+ * _One ring to hold them all._ */
+template<size_t NLayers>
 struct TrackingGeometry {
-	std::array<FLayerInfo, Nlayers> layer;
-	DesignMatrixCache<Nlayers> fit;
+	std::array<FLayerInfo, NLayers> layer;
+
+	DesignMatrixCache<NLayers, DesignMatrix> fit;
+	DesignMatrixCache<NLayers, DesignMatrixCov> cov_enabled_fit;
+
+	/* Here init must be called after each of the layers have been correctly initialized. */
+	void init(const CovarianceMatrixSequence<NLayers>& covariances = {});
 };
 
 /* Type encapsulating an 'online' track object to be handed over
@@ -333,7 +418,7 @@ struct TrackingGeometry {
 template <
 	size_t Capacity,
 	typename FOOTPair
-> struct Track {
+> struct Track final {
 	using FHitMatrix     = HitMatrix<FOOTPair>;
 	using FHitMatrixCont = std::array<FHitMatrix, Capacity>;
 
@@ -386,6 +471,61 @@ template <
 		if(t.is_none())
 			evaluate_track(geom);
 		return *t;
+	}
+
+	/* The method to materialize the 'final' track, once the Kalman algorithm has been completed.
+	 * This returns a fresh FTrack, not the internal reference! The difference is that the final track takes
+	 * into account covariant matrix elements of each of the constituting tracks to give back the most 'probable'
+	 * fit of the particle trajectory as the particle exits the target. */
+	[[nodiscard]] mnd::Option<FTrack> get_final(const TrackingGeometry<Capacity>& geom) const noexcept {
+		using value_type = typename Entry::xy_underlying_type;
+		const size_t N = this->N();
+		mnd::Option<FTrack> retval = mnd::None;
+		
+		switch(N) {
+			case 0 ... 1: break;
+			case 2 ... Capacity: {
+				const u32 mask = LayerMask();
+			
+				mnd::static_for<2, Capacity+1>([&](auto K_) {
+					constexpr size_t K = decltype(K_)::value;
+					if(K != N) return;
+
+					const auto& cache = geom.cov_enabled_fit.template get<K>();
+					const auto& [by_charge, c] =
+				#ifdef MND_DEBUG_ENABLED
+					cache.get_from_mask(mask);
+				#else
+					cache.get_from_mask_unchecked(mask);
+				#endif
+
+					const auto found = by_charge.get(q.mean());
+					if(found.is_none()) {
+						retval = mnd::Some{get(geom)};
+						return;
+					}
+					const auto& [qr, linverse] = **found;
+
+					Eigen::Vector<value_type, 2*K> rhs;
+					for(size_t i = 0; i < K; ++i) {
+						rhs.template segment<2>(2 * i) =
+							this->m[i] + c.template segment<2>(2 * i);
+					}
+					rhs = linverse * rhs;
+
+					const Eigen::Vector<value_type,4> result = qr.solve(rhs);
+					
+					retval = mnd::Some{ FTrack{
+						.l = { result(0), result(1), result(2), result(3) },
+						.q = q.get()
+					}};
+				});
+				break;
+			}
+			default:
+				mnd::unreachable();
+		}
+		return retval;
 	}
 
 	void Add(const Entry& entry, u32 layer) noexcept {
@@ -556,3 +696,5 @@ struct fmt::formatter<Track<Capacity, Pair>> {
 			mnd::as_span(track.m.data(), n), track.q, mnd::as_span(track.layer_i.data(), n));
 	}
 };
+
+#include "FTrack.txx"

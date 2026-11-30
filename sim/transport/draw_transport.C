@@ -1,5 +1,9 @@
 #include "../../includes/monad/accessories/formatting.hxx"
 
+#include "ExitLineResiduals.hh"
+
+#include <fstream>
+#include <TH2D.h>
 #include <TCanvas.h>
 #include <TFile.h>
 #include <TH1.h>
@@ -10,6 +14,9 @@
 #include <optional>
 #include <string>
 #include <vector>
+
+constexpr u32 N_PAIRS = 4;
+constexpr u32 N_DET   = 2*N_PAIRS;
 
 constexpr auto nil = std::nullopt;
 
@@ -122,7 +129,50 @@ void draw_transport(const char* filename = "foot_transport.root", const char* pd
 	overview->cd(4); draw("d0_kinetic_MeV-d7_kinetic_MeV", "d0_present && d7_present",
 		"Energy lost between first and last midplanes;Energy loss [MeV];Count");
 
-	const std::vector<TCanvas*> canvases{overview, measurements, positions, angles};
+	std::vector<TCanvas*> canvases{overview, measurements, positions, angles};
+	std::ifstream info(std::string(filename) + ".json");
+	if(info) {
+		nlohmann::json metadata;
+		info >> metadata;
+		tree->SetBranchStatus("*", 0);
+		transport::ExitLineResiduals exit_line(*tree, metadata);
+		for(Long64_t entry = 0; entry < tree->GetEntries(); ++entry) {
+			if(tree->GetEntry(entry) <= 0) ERROR("Cannot read transport entry {}", entry);
+			exit_line.fill();
+		}
+		tree->ResetBranchAddresses();
+		auto* residuals = new TCanvas("TransportExitResiduals", "Target-exit line residuals", 1800, 900);
+		residuals->Divide(4, 2);
+		for(size_t i = 0; i < exit_line.hist.size(); ++i) {
+			residuals->cd(i + 1);
+			exit_line.hist[i]->DrawCopy("HIST");
+			gPad->SetGrid();
+		}
+		canvases.push_back(residuals);
+		if(exit_line.complete >= 2) {
+			auto* covariance = new TCanvas("TransportExitCovariance", "Scattering covariance", 900, 800);
+			covariance->cd();
+			const auto title = fmt::format("Exit-line covariance [mm^{{2}}], {} complete events;Detector;Detector",
+				exit_line.complete);
+			TH2D matrix("exit_covariance", title.c_str(), N_DET, 0, N_DET, N_DET, 0, N_DET);
+			matrix.SetDirectory(nullptr);
+			matrix.SetStats(false);
+			const auto cov = exit_line.covariance();
+			for(u32 i = 0; i < N_DET; ++i) {
+				const auto label = fmt::format("FOOT{}", i);
+				matrix.GetXaxis()->SetBinLabel(i + 1, label.c_str());
+				matrix.GetYaxis()->SetBinLabel(N_DET - i, label.c_str());
+				for(u32 j = 0; j < N_DET; ++j)
+					matrix.SetBinContent(j + 1, N_DET - i, cov(i, j));
+			}
+			matrix.DrawCopy("COLZ TEXT X+");
+			canvases.push_back(covariance);
+		} else {
+			WARN("Only {} complete events; covariance requires at least two", exit_line.complete);
+		}
+	} else {
+		WARN("Missing {}.json; exit-line plots require the transport geometry", filename);
+	}
 	for(auto* c: canvases) {
 		c->Modified();
 		c->Update();
