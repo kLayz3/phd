@@ -108,6 +108,8 @@ private:
 	mnd::Option<double> sum_ {};
 };
 
+struct SkipLayers { u32 value; };
+
 struct TFOOTHitProc : TProcessor <
 	TFOOTHitCont
 	( BOOST_PP_ENUM(N_FOOT_DETECTORS, GEN_ARG_TYPE_FOOT, (,) ) )
@@ -131,12 +133,14 @@ struct TFOOTHitProc : TProcessor <
 		double = TrackCost::DEFAULT_MAX_CANDIDATE_COST,
 		double = TrackCost::DEFAULT_MAX_FINAL_COST,
 		const std::array<double,3>& = {NAN, NAN, NAN}, // cost coefficients: {Cr, Cq, Ct}
-		bool  = false,                                 // requires_valid_upstream_track
+		bool = false,                                  // requires_valid_upstream_track
+		SkipLayers = SkipLayers{0},                    // start the tracking from layer N,
 		Verbosity = Verbosity::SILENT);
 	TFOOTHitProc() = default;
 	
-	static Verbosity v;
 	static bool requires_valid_upstream_track;
+	static SkipLayers nskip;
+	static Verbosity v;
 
 	using PredictionQ = FLayerInfo::PredictionQ;
 	using PredictionP = FLayerInfo::PredictionP;

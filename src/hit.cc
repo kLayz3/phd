@@ -23,7 +23,7 @@ int main(int argc, char* argv[]) {
 	signal(SIGSEGV, sig_callback_handler);
 	CLI::App app{"This program will do FOOT tracking (and tbd: S2/S3 FRS PID + momentum measurement)."s
 		+ "\nBuild mode: " + mnd::build_mode +
-		"\nAlways remember: PHYSICS IS FUN <(^.^)>." };
+		fmt::format("\nAlways remember: PHYSICS IS FUN {}", styled(mnd::smiley_cat, fmt::emphasis::bold)) };
 
 #ifdef MND_FOOTTRACK_DEBUG
     {
@@ -44,6 +44,7 @@ int main(int argc, char* argv[]) {
 	double kalman_cost_cr = TrackCost::DEFAULT_COST_R;
 	double kalman_cost_cq = TrackCost::DEFAULT_COST_Q;
 	double kalman_cost_ct = TrackCost::DEFAULT_COST_T;
+	bool skip_first = false;
 
 	std::string frsSetupFile, footSetupFile;
 	std::string footQcov = PROG_PATH "/params/foot_cov.json";
@@ -91,6 +92,9 @@ int main(int argc, char* argv[]) {
 	add_logged_option(app, "-r,--max-cost-final", kalman_max_cost_f, "Maximum cost that the final track can have. Use 0 for infinite cost.")
 		->check(CLI::NonNegativeNumber);
 	add_logged_option(app, "--foot-qcov", footQcov, "Pass in the JSON file name with FOOT pair's charge measurement covariances.");
+	
+	add_logged_flag(app, "-s,--skip-first", skip_first, "Skip the first layer of FOOT's. The reason is that smaller angles can be better "
+		"distinguished if the telescope is farther away.");
 
 	CLI11_PARSE(app, argc, argv);
 
@@ -134,14 +138,16 @@ int main(int argc, char* argv[]) {
 			cfoot[4], cfoot[5], cfoot[6], cfoot[7],
 			kalman_max_cost, kalman_max_cost_f,
 			std::array{ kalman_cost_cr, kalman_cost_cq, kalman_cost_ct },
-			must_have_upstream_track, v)
-#ifdef MND_FULL_DEBUG_ENABLED
-			.MakePool<1>( 512 );
-#elif defined(MND_FOOTTRACK_DEBUG)
-			.MakePool<8>( 4092 );
-#else
-			.MakePool<16>( 4092 );
-#endif
+			must_have_upstream_track,
+			skip_first? SkipLayers{1}: SkipLayers{0},
+			v)
+	#ifdef MND_FULL_DEBUG_ENABLED
+		.MakePool<1>( 512 );
+	#elif defined(MND_FOOTTRACK_DEBUG)
+		.MakePool<8>( 4092 );
+	#else
+		.MakePool<16>( 4092 );
+	#endif
 	
 	ProgressBar bar {
 		option::BarWidth{50},

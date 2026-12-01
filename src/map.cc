@@ -37,7 +37,7 @@ int main(i32 argc, char* argv[]) {
 	CLI::App app{"This program will go through the raw (sorted) ROOT file and do the full pedestal analysis of the FOOT data "
 		"+ perform mapping of the FRS data. "
 		"\nBuild mode: "s + mnd::build_mode +
-		"\nAlways remember: PHYSICS IS FUN <(^.^)>"};
+		fmt::format("\nAlways remember: PHYSICS IS FUN {}", styled(mnd::smiley_cat, fmt::emphasis::bold)) };
 
 	add_logged_option<DisplayDefault::No>(app, "-f,--file", fileName, "Input ROOT file from Go4/UCESB")
 		->required()

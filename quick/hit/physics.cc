@@ -71,8 +71,8 @@ constexpr A2 elem_to_a2(AtomicNumber e) {
 		case AtomicNumber::H:  return A2{0.60, 1.70};
 		case AtomicNumber::He: return A2{1.80, 2.80};
 		case AtomicNumber::Li: return A2{2.80, 3.55};
-		case AtomicNumber::Be: return A2{3.55, 4.50};
-		case AtomicNumber::B:  return A2{4.50, 5.40};
+		case AtomicNumber::Be: return A2{3.55, 4.65};
+		case AtomicNumber::B:  return A2{4.65, 5.40};
 		case AtomicNumber::C:  return A2{5.40, 6.50};
 		case AtomicNumber::N:  return A2{6.50, 7.50};
 		default: throw std::invalid_argument("elem_to_a2: bad atomic number?");
@@ -223,8 +223,8 @@ int main(int argc, char* argv[]) {
 		/* I "trust" the OS that the allocation won't fail, e.g. I'm not dereffing a null here :-) */
 		if(*sFront != *sBack) {
 			WARN("Runsheet status for initial file '{}' is:\n{}\n", fileName.front(), *sFront);
-			fmt::println(stderr, ".. and for the final file '{}' is:\n{}\n{}", fileName.back(), *sBack,
-				styled(">> does not match!", mnd::style::bold_red));
+			fmt::println(stderr, ".. and for the final file '{}' is:\n{}\n{} . {}", fileName.back(), *sBack,
+				styled(">> does not match!", mnd::style::bold_red), "Is fine if you know what you're doing.");
 		}
 		run_info = std::move(sFront);
 	}

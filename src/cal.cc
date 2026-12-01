@@ -20,7 +20,7 @@ int main(int argc, char *argv[]) {
 
 	CLI::App app{"This program will analyse the mapped ROOT file and perform the clustering of the FOOT data + calibrating FRS data."s
 		+ "\nBuild mode: " + mnd::build_mode +
-        "\nAlways remember: PHYSICS IS FUN <(^.^)>" };
+        fmt::format("\nAlways remember: PHYSICS IS FUN {}", styled(mnd::smiley_cat, fmt::emphasis::bold)) };
 
 	std::string fileName, outFile;
 	std::string setupFile = PROG_PATH "/params/frs_setup.json";

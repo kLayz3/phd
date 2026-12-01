@@ -2,10 +2,13 @@
 
 #include "magic_enum/magic_enum.hpp"
 
+#include <algorithm>
+#include <iterator>
 #include <ostream>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 #define CLI11_ENABLE_EXTRA_VALIDATORS 1
 #include "cli/CLI11.hpp"
@@ -24,9 +27,17 @@ namespace mnd::cli::detail {
 struct State {
 	bool authoritative_seen = false;
 	bool current_is_authoritative = false;
+	bool current_is_append = false;
 };
 
 inline constexpr char auth_sym = '!';
+inline constexpr char append_sym = '+';
+
+constexpr bool has_conflicting_prefixes(std::string_view input) noexcept {
+	return input.size() >= 2 &&
+		((input[0] == auth_sym && input[1] == append_sym) ||
+		 (input[0] == append_sym && input[1] == auth_sym));
+}
 
 /* For formatting, default to the fmt:: formnatter.
  * Else, for cases where it's not compiled-in
@@ -63,31 +74,63 @@ template <
 	const std::string& description
 ) {
 	auto state = std::make_shared<mnd::cli::detail::State>();
+	constexpr bool is_appendable = CLI::detail::is_mutable_container<T>::value;
+
 	const std::string default_value = CLI::detail::to_string(variable);
 	auto* opt = app.add_option_function<T>(
 		name,
 		[&variable, name, state](const T& match) {
-			if(state->current_is_authoritative) {
-				// The ! occurrence overrides everything.
-				variable = match;
-				state->authoritative_seen = true;
-				WARN("Parsed {} option {} as {}\n",
-					styled("authoritative", fmt::emphasis::bold),
-					styled(name, mnd::style::bold_yellow),
-					styled(mnd::cli::detail::format_value(match), mnd::style::bold_cyan));
-			} else if(!state->authoritative_seen) {
-				variable = match;
-				WARN("Parsed option {} as {}\n",
-					styled(name, mnd::style::bold_yellow),
-					styled(mnd::cli::detail::format_value(match), mnd::style::bold_cyan));
+			const bool authoritative = std::exchange(state->current_is_authoritative, false);
+			if constexpr(is_appendable) {
+				const bool append = std::exchange(state->current_is_append, false);
+				if(append && !authoritative && !state->authoritative_seen) {
+					std::copy(match.begin(), match.end(), std::inserter(variable, variable.end()));
+					WARN("Appended to option {}: {}\n",
+						styled(name, mnd::style::bold_yellow),
+						styled(mnd::cli::detail::format_value(variable), mnd::style::bold_cyan));
+					return;
+				}
 			}
+			if(!authoritative && state->authoritative_seen)
+				return;
+
+			variable = match;
+			state->authoritative_seen |= authoritative;
+			WARN("Parsed {}option {} as {}\n",
+				styled(authoritative ? "authoritative " : "", fmt::emphasis::bold),
+				styled(name, mnd::style::bold_yellow),
+				styled(mnd::cli::detail::format_value(variable), mnd::style::bold_cyan));
+		}, description);
+
+	if constexpr(is_appendable) {
+		opt->transform(CLI::Validator{[state, opt](std::string& input) -> std::string {
+			// A validator index can repeat for tuple-valued elements. Match the first
+			// actual result of this occurrence, including when a delimiter splits it.
+			const auto& results = opt->results();
+			if(results.empty() || &input != &results.front())
+				return {};
 			state->current_is_authoritative = false;
-		}, description)
-		->transform( [state](std::string input) -> std::string {
+			state->current_is_append = false;
+			if(input.empty())
+				return {};
+			if(mnd::cli::detail::has_conflicting_prefixes(input))
+				return "Cannot combine '+' and '!' prefixes.";
+
+			state->current_is_authoritative = input.front() == mnd::cli::detail::auth_sym;
+			state->current_is_append = input.front() == mnd::cli::detail::append_sym;
+			if(state->current_is_append && input.size() == 1)
+				return "Expected a value after '+'.";
+			if(state->current_is_authoritative || state->current_is_append)
+				input.erase(input.begin());
+			return {};
+		}, ""});
+	} else {
+		opt->transform([state](std::string input) {
 			if(!input.empty() && input.front() == mnd::cli::detail::auth_sym) {
-				state->current_is_authoritative = true; // Respect my authoritah.
+				state->current_is_authoritative = true;
 				input.erase(input.begin());
 			}
+
 			/* Expand decimal suffixes. */
 			if constexpr(std::is_integral_v<T>) {
 				if(!input.empty()) {
@@ -102,9 +145,10 @@ template <
 						input.replace(input.size() - 1, 1, zeros, '0');
 				}
 			}
-			return input; // RVO
-		})
-		->trigger_on_parse();
+			return input;
+		});
+	}
+	opt->trigger_on_parse();
 
 	if constexpr(d == DisplayDefault::Yes)	
 		opt->default_str(default_value);
@@ -340,10 +384,15 @@ template<
 		[&variable, name, state, seps](std::string const& raw) {
 			std::string input = raw;
 
+			if(mnd::cli::detail::has_conflicting_prefixes(input))
+				throw CLI::ValidationError(name, "Cannot combine '+' and '!' prefixes.");
+
 			const bool authoritative = !input.empty()
 				&& input.front() == mnd::cli::detail::auth_sym;
+			const bool append = !input.empty()
+				&& input.front() == mnd::cli::detail::append_sym;
 
-			if(authoritative)
+			if(authoritative || append)
 				input.erase(input.begin());
 
 			auto fail = [&name](std::string message) {
@@ -417,6 +466,14 @@ template<
 
 			if(state->authoritative_seen && !authoritative)
 				return;
+
+			if(append) {
+				variable.merge(parsed);
+				WARN("Appended to option {}: {}\n",
+					styled(name, mnd::style::bold_yellow),
+					styled(mnd::cli::detail::format_value(variable), mnd::style::bold_cyan));
+				return;
+			}
 
 			variable = std::move(parsed);
 
@@ -723,8 +780,9 @@ std::istream& operator>>(std::istream& in, std::vector<T>& out) {
 	return in;
 }
 
-} // namespace mnd
+constexpr std::string_view smiley_cat = "／(人⌒ ‿‿ ⌒ 人)＼";
 
+} // namespace mnd
 
 namespace CLI {
 

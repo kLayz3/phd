@@ -95,8 +95,11 @@ double& Ct = TrackCost::Ct;
 double& max_cost = TrackCost::max_cost;
 double& max_cost_final_track = TrackCost::max_cost_final_track;
 
-Verbosity TFOOTHitProc::v = Verbosity::SILENT;
-bool TFOOTHitProc::requires_valid_upstream_track;
+
+bool       TFOOTHitProc::requires_valid_upstream_track;
+SkipLayers TFOOTHitProc::nskip;
+Verbosity  TFOOTHitProc::v;
+
 
 /* Maximum cost to allow a point to branch the Kalman cannot be constant,
  * as it depends on the layer/points numbered:
@@ -286,14 +289,16 @@ TFOOTHitProc::TFOOTHitProc (
 	double max_cost_final_track_,
 	const std::array<double, 3>& cost,
 	bool req_,
+	SkipLayers nskip_,
 	Verbosity v_
 ) : TFOOTHitProc::Base (
 		out,
 		BOOST_PP_ENUM(N_FOOT_DETECTORS, GEN_ARG_NAME_FOOT, ~)
 	)
 {
-	TFOOTHitProc::v = v_;
 	TFOOTHitProc::requires_valid_upstream_track = req_;
+	TFOOTHitProc::nskip = nskip_;
+	TFOOTHitProc::v = v_;
 	TrackCost::max_cost = max_cost_;
 	TrackCost::max_cost_final_track = max_cost_final_track_;
 
@@ -513,7 +518,6 @@ double TFOOTHitProc::kt(FTrackOnline& tau, const FHitMatrix::Entry& candidate, u
 		return TrackCost::NIL_VALUE;
 
 	Point2D target_point = extrapolate_to_target_with_update(tau, candidate, layer);
-	
 
 	if(!target_point.eigen_view().allFinite())
 		return TrackCost::NIL_VALUE;
@@ -547,7 +551,7 @@ void TFOOTHitProc::ConstructDAG() noexcept {
 	/* To keep the algorithm invariant between layers, tracks can also be nullable (e.g. containing 0 or 1 point). */	
 	dag.Initialize();
 
-	for(u32 n = 0; n < N_PAIRS; ++n) { /* Don't unroll this. Hurts L1I locality. */
+	for(u32 n = nskip.value; n < N_PAIRS; ++n) {
 		const FHitMatrix& h = hm[n];
 
 		const size_t nx = h.GetN<X>();
@@ -644,7 +648,7 @@ void TFOOTHitProc::AnalyseDAG() noexcept {
 			(p.Rank() >= (int)N_PAIRS - 1) and
 			this->GetPrelimTrackFromPath(p).GetScore(geometry) < max_cost_final_track
 		);
-	});	
+	});
 
 	#ifdef MND_FOOTTRACK_DEBUG
 		if(v > 0) {

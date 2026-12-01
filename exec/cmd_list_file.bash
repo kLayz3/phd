@@ -14,6 +14,8 @@ handle_h() {
 	echo -e "  -d|--dbg  T\t\tFor -q, -c and -e, insert /dbg/ before file name. Value should be given as bitmasks 1,2,3 "
 	echo -e "             \t\tbased on if the append should go before input or output file name."
 	echo -e "             \t\t1 => input, 2 => output, 3 => input+output."
+	echo -e "  -a|--app  T\t\tFor the -e, insert /T/ before the output file name."
+	echo -e "             \t\tUseful for recording file in subdirectory of OUTDIR."
 	echo -e "  -e|--exec N\t\tTake Nth line of file and exec it."
 	echo -e "  -n|--norun \t\tDo a dry run of the -e,--exec option."
 	echo -e "\nOptional args:"
@@ -35,6 +37,7 @@ do_o_dbg=0
 do_dry=0
 
 cat_target=""
+out_app=""
 
 handle_c() {
 	cat_target="$1.exe"
@@ -54,6 +57,7 @@ handle_d() {
 	do_i_dbg=$(( $1 & 1 ))
 	do_o_dbg=$(( ($1 >> 1) & 1 ))
 }
+handle_a() { out_app=$1; }
 handle_m() { do_create=1; do_exec=0; }
 handle_e() {
 	case "$1" in
@@ -72,6 +76,7 @@ register_opt h "help"  handle_h 0
 register_opt c "cat"   handle_c 1
 register_opt q "qcat"  handle_q 1
 register_opt d "dbg"   handle_d 1
+register_opt a "app"   handle_a 1
 register_opt m "make"  handle_m 0
 register_opt e "exec"  handle_e 1
 register_opt n "norun" handle_n 0
@@ -80,13 +85,17 @@ register_opt f "file"  handle_f 1
 parse_opts "$@" || exit 2
 
 prepare_line() {
-	local line="$1" i path # 3 local variables :)
+	local line="$1" app="${2:-}" i path # 3 local variables :)
 	read -r -a words <<< "$line"
 	for ((i=1; i<${#words[@]}; ++i)); do
 		if { [[ "${words[i-1]}" == -f ]] && (( do_i_dbg )); } ||
 		   { [[ "${words[i-1]}" == -o ]] && (( do_o_dbg )); }; then
 			path="${words[i]}"
 			words[i]="$(dirname -- "$path")/dbg/$(basename -- "$path")"
+		fi
+		if [[ "${words[i-1]}" == -o && -n "$app" ]]; then
+			path="${words[i]}"
+			words[i]="$(dirname -- "$path")/$app/$(basename -- "$path")"
 		fi
 	done
 }
@@ -111,7 +120,7 @@ if (( do_cat )); then
 	done < "$cmd_file"
 elif (( do_exec )); then
 	line=$(sed -n "${linenum}p" "$cmd_file")
-	prepare_line "$line"
+	prepare_line "$line" "$out_app"
 	line="${words[*]}"
 	echo -e "Replacing script with:\n$BI_YELLOW""$line" "$rest" $COLOR_OFF
 	echo -e "Bye!\n"

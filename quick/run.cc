@@ -1,6 +1,8 @@
 #include "monad/accessories/formatting.hxx"
 
 #include <csignal>
+#include <string>
+#include <string_view>
 #include <unistd.h>
 
 #include "util/CLI.h"
@@ -12,6 +14,46 @@ using namespace std::literals;
 constexpr size_t N = 5;
 extern const char* artsy[N];
 
+/* This helper is due to quoting shenanigans. E.g., a program invoked as:
+ * ./program '--label=two words' --flag='--label=idk here you go'
+ * Will be --dump'ed as:
+ * [0] ./program
+ * [1] --label=two words
+ * [2] --flag=--label=idk here you go
+ *
+ * But print_shell adds quotes back. */
+static void print_shell_command(const mnd::Argv& args) {
+	/* I don't want to include regex, so it is hardcoded here.. */
+	constexpr std::string_view word_chars =
+		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-";
+
+	std::string command {};
+	
+	for(int i = 0; i < args.argc(); ++i) {
+		if(i != 0) command += ' ';
+		const std::string_view arg = args[i];
+		const bool plain_path = arg.find('/') != arg.npos && arg.find('=') == arg.npos;
+		if(!arg.empty() && arg.find_first_not_of(word_chars) == arg.npos && (i != 0 || plain_path)) {
+			command += arg;
+			continue;
+		}
+
+		command += '\'';
+		for(char ch : arg) {
+			// Escape quotes and backslashes outside the single-quoted span.
+			if(ch == '\'' || ch == '\\') {
+				command += "'\\";
+				command += ch;
+				command += '\'';
+			} else {
+				command += ch;
+			}
+		}
+		command += '\'';
+	}
+	fmt::println("{}", command);
+}
+
 int main(int argc, char* argv[]) {
 	CLI::App app{"This program will delegate the arguments to the underlying program accordingly."};
 
@@ -20,7 +62,7 @@ int main(int argc, char* argv[]) {
 	bool help_underlying = false;
 	bool ignore_global = false;
 	bool print_sections = false;
-	bool dump = false;
+	bool dump = false, full_dump = false;
 	bool sim = false;
 	
 	add_logged_option<DisplayDefault::No>(app, "-p,--program", prog, "Program name")
@@ -32,6 +74,7 @@ int main(int argc, char* argv[]) {
 	add_logged_flag(app, "--ignore-global", ignore_global, "Ignore the GLOBAL sections. Just parse the named section.");
 	add_logged_flag(app, "-x,--print-sections", print_sections, "Print available sections and exit the program.");
 	add_logged_flag(app, "-d,--dump", dump, "Dump the contents of the requested section and exit the program.");
+	add_logged_flag(app, "--full-debug,--full-dump", full_dump, "Print the shell-quoted program invocation and exit.");
 	add_logged_flag(app, "-n,--sim", sim, "Dry run. Dump exactly how the delegated program would've been called.");
 	add_logged_flag(app, "-v", help_underlying, "Pass '--help' flag to the underlying process");
 
@@ -46,6 +89,10 @@ int main(int argc, char* argv[]) {
 
 	if(help_underlying) {
 		mnd::Argv fwd_argv = mnd::parse_argv("--help", prog);
+		if(full_dump) {
+			print_shell_command(fwd_argv);
+			return 0;
+		}
 		fflush(stdout);
 		fflush(stderr);
 		execvp(fwd_argv[0], fwd_argv.data() );
@@ -63,7 +110,7 @@ int main(int argc, char* argv[]) {
 	// Resolve only after CLI parsing, when --program has its final value.
 	if(!CLI::ReadPermissions(config).empty()) {
 		const auto program_path = std::filesystem::path(prog);
-		/* Do not resolve parrent_path. Delegated program could come from a symlink and that is just fine. */
+		/* Do not resolve parent_path. Delegated program could come from a symlink and that is just fine. */
 		const auto candidate = program_path.parent_path() / "cfg" / program_path.stem() / config;
 		if(!CLI::ReadPermissions(candidate.string()).empty())
 			throw std::runtime_error("Config file not found or not readable: " + config);
@@ -85,6 +132,10 @@ int main(int argc, char* argv[]) {
 	auto g_contents = mnd::sdsl::extract_text_body("GLOBAL", "", cfg_contents)
 		.filter([b=ignore_global](const auto& ){ return !b; } );
 
+	/* Post-global sections, in the POST_GLOBAL() block. */
+	auto g_post_contents = mnd::sdsl::extract_text_body("POST_GLOBAL", "", cfg_contents)
+		.filter([b=ignore_global](const auto& ){ return !b; } );
+
 	std::string_view sec_contents;
 	if(!section.empty()) {
 		const auto body = mnd::sdsl::extract_text_body(
@@ -95,14 +146,23 @@ int main(int argc, char* argv[]) {
 		sec_contents = body.unwrap();
 	}
 	if(dump) {
-		fmt::println("{}{}{}{}", styled("\nGLOBAL:  ", fmt::emphasis::bold), g_contents.value_or(""),
-			styled("\nSECTION: ", fmt::emphasis::bold), sec_contents);
+		fmt::println("\n{}{}\n{}{}\n{}{}",
+			styled("GLOBAL:      ", fmt::emphasis::bold), g_contents.value_or(""),
+			styled("SECTION:     ", fmt::emphasis::bold), sec_contents,
+			styled("POST_GLOBAL: ", fmt::emphasis::bold), g_post_contents.value_or(""));
 		return 0;
 	}
 
-	std::string full_contents = std::string{g_contents.value_or("")} + "\n" + std::string{sec_contents};
+	std::string full_contents =
+		std::string{g_contents.value_or("")} + "\n" +
+		std::string{sec_contents} +
+		std::string{g_post_contents.value_or("")} + "\n";
 	
 	mnd::Argv fwd_argv = mnd::parse_argv(full_contents, prog);
+	if(full_dump) {
+		print_shell_command(fwd_argv);
+		return 0;
+	}
 	if(sim) {
 		fmt::println("{}", fwd_argv);
 		return 0;
