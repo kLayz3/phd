@@ -182,6 +182,11 @@ inline constexpr mnd::Option<u32> Z(std::string_view& symbol) noexcept {
 	return mnd::None;
 }
 
+enum class MassPolicy {
+	TotalMass, /* Requires a tabulated mass. */
+	Constituents /* Falls back to the sum of nucleon masses. */
+};
+
 struct Nucleus {
 	static constexpr u32 DEFAULT_A_PRIMARY = 0;
 	static constexpr u32 DEFAULT_Z_PRIMARY = 0;
@@ -192,11 +197,18 @@ struct Nucleus {
 	/* Number of electrons, possibly not given. */
 	Option<u16> N_electrons;
 
+	/* Must have A,Z > 0, possibly N_electrons <= Z and defined mass. */
 	bool valid() const noexcept;
 
-	/* Returns the mass of the nucleus. */
-	double mass() const noexcept;
-	double mass_per_nucleon() const noexcept;
+	/* Returns the tabulated mass with electron corrections, or applies the policy
+	 * when the mass table has no entry. */
+	template<MassPolicy P = MassPolicy::TotalMass>
+	double mass() const noexcept(P == MassPolicy::Constituents);
+
+	double mass_per_nucleon() const;
+
+	/* Sum of the nucleon masses. Returns NaN for invalid nucleon counts. */
+	double mass_of_constituents() const noexcept;
 
 	inline constexpr double AoQ() const noexcept { return static_cast<double>(A) / Z; }
 
@@ -234,7 +246,13 @@ struct Nucleus {
 		bool bad_parse_is_error = false,
 		const char* desc = ""
 	);
+private:
+	Option<double> mass_opt() const noexcept;
 };
+
+template<> double Nucleus::mass<MassPolicy::TotalMass>() const;
+template<> double Nucleus::mass<MassPolicy::Constituents>() const noexcept;
+
 inline constexpr Nucleus proton   {1, 1, mnd::None};
 inline constexpr Nucleus deuteron {2, 1, mnd::None};
 inline constexpr Nucleus alpha    {4, 2, mnd::None};
@@ -282,7 +300,7 @@ inline constexpr double beta_from_betagamma(double beta_gamma) noexcept {
 }
 
 /* (βγ)² = ( K*A/(mc²) + 1)² -1 */
-inline double beta_gamma_sq(Nucleus const& n, EKin_t K) noexcept {
+inline double beta_gamma_sq(Nucleus const& n, EKin_t K) {
 	const double m = n.mass();
 	const double tmp = (K.value * n.A)/m + 1;
 	return tmp*tmp - 1;
@@ -310,22 +328,22 @@ inline double BetaGamma(Beta_t beta) noexcept {
 	return beta.value * Gamma(beta);
 }
 
-inline double BetaGamma(Nucleus const& n, Brho_t brho) noexcept {
+inline double BetaGamma(Nucleus const& n, Brho_t brho) {
 	const double m = n.mass();
 	return brho.value * n.Q() * nuc::Tm / m;
 }
-inline double BetaGamma(Nucleus const& n, EKin_t K) noexcept {
+inline double BetaGamma(Nucleus const& n, EKin_t K) {
 	return sqrt(detail::beta_gamma_sq(n,K));
 }
 inline double BetaGamma(EKin_t K) noexcept {
 	return sqrt(detail::beta_gamma_sq(K));
 }
 
-inline double Beta(Nucleus const& n, Brho_t brho) noexcept {
+inline double Beta(Nucleus const& n, Brho_t brho) {
 	const double beta_gamma = BetaGamma(n, brho);
 	return detail::beta_from_betagamma(beta_gamma);
 }
-inline double Beta(Nucleus const& n, EKin_t K) noexcept {
+inline double Beta(Nucleus const& n, EKin_t K) {
 	const double beta_gamma_sq = detail::beta_gamma_sq(n,K);
 	return detail::beta_from_betagamma_sq(beta_gamma_sq);
 }
@@ -348,13 +366,13 @@ inline double AoQ(Brho_t R, EKin_t K) noexcept {
 }
 
 /* Kinetic energy per nucleon, if (Nucleus,beta) are known. */
-inline double EKin(Nucleus const& n, Beta_t beta) noexcept {
+inline double EKin(Nucleus const& n, Beta_t beta) {
 	const double bg = BetaGamma(beta);
 	const double frac = std::max(sqrt(bg*bg + 1.0) - 1.0, 0.0);
 	return frac * n.mass_per_nucleon();
 }
 /* Kinetic energy per nucleon, if (Nucleus,brho) are known. */
-inline double EKin(Nucleus const& n, Brho_t brho) noexcept {
+inline double EKin(Nucleus const& n, Brho_t brho) {
 	const double bg = BetaGamma(n, brho);
 	const double frac = std::max(sqrt(bg*bg + 1.0) - 1.0, 0.0);
 	return frac * n.mass() / n.A;

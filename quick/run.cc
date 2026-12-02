@@ -55,7 +55,9 @@ static void print_shell_command(const mnd::Argv& args) {
 }
 
 int main(int argc, char* argv[]) {
-	CLI::App app{"This program will delegate the arguments to the underlying program accordingly."};
+	CLI::App app{"This program will delegate the arguments to the underlying program accordingly, "
+		"from a configuration file. Arguments after -- are appended to the program's argument list "
+		"after the config arguments."};
 
 	std::string prog, config, section="";
 	
@@ -78,6 +80,7 @@ int main(int argc, char* argv[]) {
 	add_logged_flag(app, "-n,--sim", sim, "Dry run. Dump exactly how the delegated program would've been called.");
 	add_logged_flag(app, "-v", help_underlying, "Pass '--help' flag to the underlying process");
 
+	app.prefix_command(CLI::PrefixCommandMode::SeparatorOnly);
 	CLI11_PARSE(app, argc, argv);
 
 	/* Check that the program isn't pointed back to itself, then a nasty exec loop happens. Hihihi
@@ -159,6 +162,10 @@ int main(int argc, char* argv[]) {
 		std::string{g_post_contents.value_or("")} + "\n";
 	
 	mnd::Argv fwd_argv = mnd::parse_argv(full_contents, prog);
+	auto forwarded = app.remaining();
+	for(size_t i = 1; i < forwarded.size(); ++i)
+		fwd_argv.push_back(std::move(forwarded[i]));
+
 	if(full_dump) {
 		print_shell_command(fwd_argv);
 		return 0;

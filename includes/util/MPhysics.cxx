@@ -13,26 +13,43 @@ using namespace phy;
 bool Nucleus::valid() const noexcept {
 	return A > 0 &&
 	       Z > 0 &&
-	       std::isfinite(mass()) &&
+	       mass_opt().is_some() &&
 	      (N_electrons.is_none() ||
 	       N_electrons.unwrap() <= Z);
 }
 
-double Nucleus::mass() const noexcept {
-	const double m0 = ::phy::mass(A,Z);
-	if constexpr(detail::debug_) {
-		if(!std::isfinite(m0))
-			MND_THROW("Mass value looked up as invalid value. A={}, Z={}", A,Z);
-	}
-	return m0 +
-		N_electrons.map([this](const auto value) {
-			return value * nuc::me -
-				(this->Z) * (this->Z) * nuc::be *
-				( std::min((int)value, 2) + std::max((int)value - 2, 0) / 4.0 );
-		}).value_or(0.0);
+Option<double> Nucleus::mass_opt() const noexcept {
+	const double m0 = phy::mass(A, Z);
+	if(!std::isfinite(m0)) return mnd::None;
+
+	const double electrons_mass = N_electrons.map([this](int n) {
+		const double binding = Z * Z * nuc::be
+			* (std::min(n, 2) + std::max(n - 2, 0) / 4.0);
+		return n * nuc::me - binding;
+	}).value_or(0.0);
+
+	return mnd::Some{m0 + electrons_mass};
 }
-double Nucleus::mass_per_nucleon() const noexcept {
+
+template<>
+double Nucleus::mass<MassPolicy::TotalMass>() const {
+	return mass_opt().unwrap_with([this]{
+		return fmt::format("No tabulated mass for A={}, Z={}", A, Z);
+	});
+}
+
+template<>
+double Nucleus::mass<MassPolicy::Constituents>() const noexcept {
+	return mass_opt().value_or(mass_of_constituents());
+}
+
+double Nucleus::mass_per_nucleon() const {
 	return mass() / A;
+}
+
+double Nucleus::mass_of_constituents() const noexcept {
+	if(A == 0 || Z > A) return NAN;
+	return nuc::mp * Z + nuc::mn * (A - Z);
 }
 
 Option<u32> Nucleus::charge_state() const noexcept {

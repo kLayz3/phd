@@ -124,17 +124,19 @@ public:
 	using value_type = typename Repr::value_type; // needed for CLI11
 	using T = value_type;
 
-	constexpr OptionBase() : data(None) {};
-	constexpr OptionBase(None_t) : data(None) {};
+	constexpr OptionBase() noexcept : data(None) {};
+	constexpr OptionBase(None_t) noexcept : data(None) {};
 	
 	template<typename U>
-	constexpr OptionBase(Some<U> some) : data( T{ std::move(some.value) } ) {}
+	constexpr OptionBase(Some<U> some) noexcept(
+		noexcept( Repr(T{std::move(some.value)}) )
+	) : data( T{ std::move(some.value) } ) {}
 
 	constexpr bool is_some() const noexcept { return data.has_value(); }
 	constexpr bool is_none() const noexcept { return !is_some(); }
 
 	/* May panic (throw). Unlike Rust, returns back a reference when called on lvalue. */
-	constexpr T&        unwrap(std::string_view msg = detail::bad_option_def_msg) & {
+	constexpr T&        unwrap(std::string_view msg = detail::bad_option_def_msg) &       {
 		if(is_none()) throw detail::bad_option_access(std::string{msg});
 		return *data;
 	}
@@ -149,6 +151,27 @@ public:
 	constexpr const T&& unwrap(std::string_view msg = detail::bad_option_def_msg) const&& {
 		if(is_none()) throw detail::bad_option_access(std::string{msg});
 		return *std::move(data);
+	}
+
+	/* Return the contained value with the same ref semantics as unwrap().
+	 * If the None variant is caught, calls the `make_message()` and throws bad_option_access
+	 * with the result. Unwrap by default will format the diagnostic regardless. 
+	 * This API is for the case that formatting isn't cheap and is lazily postponed until required. */
+	template<typename F>
+	constexpr T&        unwrap_with(F&& make_message) &       {
+		check_unwrap(std::forward<F>(make_message)); return *data;
+	}
+	template<typename F>
+	constexpr const T&  unwrap_with(F&& make_message) const&  {
+		check_unwrap(std::forward<F>(make_message)); return *data;
+	}
+	template<typename F>
+	constexpr T&&       unwrap_with(F&& make_message) &&      {
+		check_unwrap(std::forward<F>(make_message)); return *std::move(data);
+	}
+	template<typename F>
+	constexpr const T&& unwrap_with(F&& make_message) const&& {
+		check_unwrap(std::forward<F>(make_message)); return *std::move(data);
 	}
 
 	/* Unchecked access. Delegates to inner's deref op, returns (hopefully) T& category. */
@@ -168,50 +191,58 @@ public:
 	/* Normally in STL, the functor type `F` is constrained by different concepts.
 	 * This call always returns by value. */
 	template<typename U = std::remove_cv_t<T>>
-	constexpr T value_or( U&& default_value ) const& {
+	constexpr T value_or( U&& default_value ) const&
+		noexcept(noexcept(is_some() ? *data : static_cast<T>(std::forward<U>(default_value))))
+	{
 		return is_some() ? *data : static_cast<T>(std::forward<U>(default_value));
 	}
 	template<typename U = std::remove_cv_t<T>>
-	constexpr T value_or( U&& default_value ) && {
+	constexpr T value_or( U&& default_value ) &&
+		noexcept(noexcept(is_some() ? *std::move(data) : static_cast<T>(std::forward<U>(default_value))))
+	{
 		return is_some() ? *std::move(data) : static_cast<T>(std::forward<U>(default_value));
 	}
 
 	/* fn and_then<U, F>(self, f: F) -> Option<U>, where F(T) -> Option<U> */
 	template<typename F>
-	constexpr auto and_then(F&& f) & {
-		using R = type_traits::remove_cvref_t<
-			std::invoke_result_t<F, T&>
-		>;
+	constexpr auto and_then(F&& f) &
+		noexcept(noexcept(is_some() ? std::invoke(std::forward<F>(f), *data)
+			: type_traits::remove_cvref_t<std::invoke_result_t<F, T&>>{}))
+	{
+		using R = type_traits::remove_cvref_t<std::invoke_result_t<F, T&>>;
 		static_assert(type_traits::is_option<R>::value,
 			"mnd::Option<T>::and_then : callback function must return an mnd::Option<U> type"
 		);
 		return is_some() ? std::invoke(std::forward<F>(f), *data) : R{};
 	}
 	template<typename F>
-	constexpr auto and_then(F&& f) const& {
-		using R = type_traits::remove_cvref_t<
-			std::invoke_result_t<F, T const&>
-		>;
+	constexpr auto and_then(F&& f) const&
+		noexcept(noexcept(is_some() ? std::invoke(std::forward<F>(f), *data)
+			: type_traits::remove_cvref_t<std::invoke_result_t<F, T const&>>{}))
+	{
+		using R = type_traits::remove_cvref_t<std::invoke_result_t<F, T const&>>;
 		static_assert(type_traits::is_option<R>::value,
 			"mnd::Option<T>::and_then : callback function must return an mnd::Option<U> type"
 		);
 		return is_some() ? std::invoke(std::forward<F>(f), *data) : R{};
 	}
 	template<typename F>
-	constexpr auto and_then(F&& f) && {
-		using R = type_traits::remove_cvref_t<
-			std::invoke_result_t<F, T&&>
-		>;
+	constexpr auto and_then(F&& f) &&
+		noexcept(noexcept(is_some() ? std::invoke(std::forward<F>(f), *std::move(data))
+			: type_traits::remove_cvref_t<std::invoke_result_t<F, T&&>>{}))
+	{
+		using R = type_traits::remove_cvref_t<std::invoke_result_t<F, T&&>>;
 		static_assert(type_traits::is_option<R>::value,
 			"mnd::Option<T>::and_then : callback function must return an mnd::Option<U> type"
 		);
 		return is_some() ? std::invoke(std::forward<F>(f), *std::move(data)) : R{};
 	}
 	template<typename F>
-	constexpr auto and_then(F&& f) const&& {
-		using R = type_traits::remove_cvref_t<
-			std::invoke_result_t<F, T const&&>
-		>;
+	constexpr auto and_then(F&& f) const&&
+		noexcept(noexcept(is_some() ? std::invoke(std::forward<F>(f), *std::move(data))
+			: type_traits::remove_cvref_t<std::invoke_result_t<F, T const&&>>{}))
+	{
+		using R = type_traits::remove_cvref_t<std::invoke_result_t<F, T const&&>>;
 		static_assert(type_traits::is_option<R>::value,
 			"mnd::Option<T>::and_then : callback function must return an mnd::Option<U> type"
 		);
@@ -220,14 +251,20 @@ public:
 
 	/* fn or_else<F>(self, f: F) -> Option<T>, where F() -> Option<T> */
 	template<typename F>
-	constexpr Derived or_else( F&& f ) const& {
+	constexpr Derived or_else( F&& f ) const&
+		noexcept(Derived(
+			noexcept(is_some() ? self() : std::invoke(std::forward<F>(f)))))
+	{
 		static_assert(std::is_same_v<
 			type_traits::remove_cvref_t<std::invoke_result_t<F>>, Derived
 		>, "Callback F must return mnd::Option<T>");
 		return is_some() ? self() : std::invoke(std::forward<F>(f));
 	};
 	template<typename F>
-	constexpr Derived or_else( F&& f ) && {
+	constexpr Derived or_else( F&& f ) &&
+		noexcept(Derived(
+			noexcept(is_some() ? self() : std::invoke(std::forward<F>(f)))))
+	{
 		static_assert(std::is_same_v<
 			type_traits::remove_cvref_t<std::invoke_result_t<F>>, Derived
 		>, "Callback F must return mnd::Option<T>");
@@ -379,6 +416,12 @@ private:
 	}
 	constexpr const Derived& self() const noexcept {
 		return static_cast<const Derived&>(*this);
+	}
+	template<typename F>
+	constexpr void check_unwrap(F&& make_message) const {
+		if(is_none()) throw detail::bad_option_access(
+			std::string{ std::invoke(std::forward<F>(make_message)) }
+		);
 	}
 };
 

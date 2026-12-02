@@ -20,12 +20,12 @@
 #include "util/MPhysics.h"
 #include "util/TextUtils.h"
 #include "util/FilesystemUtils.h"
+#include "util/Interval.hxx"
 
 #include "TFOOTHitCont.h"
 #include "TFRSHitCont.h"
 #include <cassert>
 #include <cmath>
-#include <stdexcept>
 
 using namespace ROOT;
 using namespace ROOT::Experimental;
@@ -37,6 +37,8 @@ using namespace phy::literals;
 namespace fs = std::filesystem;
 
 using namespace std::string_view_literals;
+
+using Interval = mnd::Interval<f64>;
 
 struct ThetaHistograms {
 	std::array<TH2P, 2> hist;
@@ -66,18 +68,18 @@ static constexpr double sci_nbins = 500;
 
 using phy::AtomicNumber, phy::Nucleus, phy::RhoExpressionType;
 
-constexpr A2 elem_to_a2(AtomicNumber e) {
+constexpr Interval elem_to_a2(AtomicNumber e) {
 	switch(e) {
-		case AtomicNumber::H:  return A2{0.60, 1.70};
-		case AtomicNumber::He: return A2{1.80, 2.80};
-		case AtomicNumber::Li: return A2{2.80, 3.55};
-		case AtomicNumber::Be: return A2{3.55, 4.65};
-		case AtomicNumber::B:  return A2{4.65, 5.40};
-		case AtomicNumber::C:  return A2{5.40, 6.50};
-		case AtomicNumber::N:  return A2{6.50, 7.50};
-		default: throw std::invalid_argument("elem_to_a2: bad atomic number?");
+		case AtomicNumber::H:  return Interval{0.60, 1.70};
+		case AtomicNumber::He: return Interval{1.80, 2.80};
+		case AtomicNumber::Li: return Interval{2.80, 3.55};
+		case AtomicNumber::Be: return Interval{3.55, 4.65};
+		case AtomicNumber::B:  return Interval{4.65, 5.40};
+		case AtomicNumber::C:  return Interval{5.40, 6.50};
+		case AtomicNumber::N:  return Interval{6.50, 7.50};
+		default: MND_THROW("elem_to_a2: bad atomic number?");
 	}
-	return A2{};
+	return Interval{};
 }
 
 using rho_pad_config_t = std::tuple<
@@ -94,7 +96,7 @@ using decay_text_config_t = std::tuple<
 struct SingleSelect {
 	Nucleus fragment;
 	u32 index;
-	A2 qcut {}; // doesn't get parsed into. Is set later.
+	Interval qcut {}; // doesn't get parsed into. Is set later.
 };
 std::istream& operator>>(std::istream&, SingleSelect& );
 std::ostream& operator<<(std::ostream&, const SingleSelect& );
@@ -104,7 +106,7 @@ using Option = mnd::Option<T>;
 constexpr auto None = mnd::None;
 
 using Select = std::vector<SingleSelect>;
-std::vector<phy::Nucleus> flatten_selected(const Select& );
+std::vector<Nucleus> flatten_selected(const Select& );
 
 constexpr mnd::col::RGBA DEFAULT_FILL_COL_EX = 0x91E965_c + 0.77_o;
 
@@ -141,6 +143,7 @@ int main(int argc, char* argv[]) {
 	
 	bool hide_platex_coeffs = false;
 	bool hide_rho_title = false;
+	bool hide_plots = false;
 
 	add_logged_option(app, "-f,--file", fileName, "Pass one or more file names, delimited by ','")
 		->delimiter(',')
@@ -205,6 +208,8 @@ int main(int argc, char* argv[]) {
 		"Hide the PLatex generated text in the bottom-right canvas of multiplicity-related canvas.");
 	add_logged_flag(app, "--hide-rho-title,!--show-rho-title", hide_rho_title,
 		"Hide ρ-histogram title and the equation.");
+	add_logged_flag(app, "--hide-plots,!--show-plots", hide_plots,
+		"Save plots without opening ROOT windows.");
 
 	bool test = false;
 	add_logged_flag(app, "--test", test, "Test the CLI. Once parsed, just exit the program.");
@@ -265,6 +270,7 @@ int main(int argc, char* argv[]) {
 	mnd::python::poke();
 	ROOT::EnableThreadSafety();
 
+	if(hide_plots) gROOT->SetBatch(true);
 	TApplication rootApp("app", 0, 0);
 
 	using namespace mnd::geom;
@@ -329,8 +335,7 @@ int main(int argc, char* argv[]) {
 		} else {
 			qcut = elem_to_a2( nucleus.ChemElem().unwrap() );
 		}
-		if(!std::isfinite(qcut[0]) || !std::isfinite(qcut[1])
-			|| !(qcut[0] < qcut[1]))
+		if(!qcut.is_fine())
 			ERROR("FOOT invalid charge interval set for {} : {}.",
 				magic_enum::enum_name(e), qcut);
 	}
@@ -349,8 +354,7 @@ int main(int argc, char* argv[]) {
 	);
 	if( std::adjacent_find(selected.begin(), selected.end(),
 		[](const SingleSelect& lhs, const SingleSelect& rhs) {
-			return lhs.qcut[0] < rhs.qcut[1];
-			// If LHS elem's lower bound is smaller than RHS elem's upper bound, means their intervals overlap.
+			return lhs.qcut.overlaps(rhs.qcut);
 		}
 	) != selected.end() ) {
 		WARN("Two intervals from the 'selected' (-s,--select) field are overlapping. Not allowed");
@@ -391,12 +395,14 @@ int main(int argc, char* argv[]) {
 
 	if(mother.valid() and nuclei.size() > 1) {
 		WARN("{}{}\n", styled("The complete requested reaction deduced as: ", fmt::emphasis::bold),
-			phy::format_reaction(phy::Nucleus::Represent::Normal, std::vector{mother}, nuclei));
+			phy::format_reaction(Nucleus::Represent::Normal, std::vector{mother}, nuclei));
 		WARN("Daughter nuclei: {}\n", mnd::map(nuclei, [](const auto& nucleus) { return nucleus.to_string(); }));
 	}
 	else if(!mother.valid() and nuclei.size() > 1) {
-		ERROR("Requesting a reaction channel for mother nucleus: {} , but "
-			"the nucleus qualified as invalid. Maybe its mass not given?\n", 
+		WARN("Requesting a reaction channel for mother nucleus: {} , but "
+			"the nucleus qualified as invalid. Maybe its mass not given? "
+			"Is fine either way, binding energy is not utilised in this program. "
+			"Parent mass unavailable. The ρ calculation uses daughter masses.\n",
 			mother.to_string());
 	}
 	
@@ -411,8 +417,8 @@ int main(int argc, char* argv[]) {
 				ERROR("Something is wrong. Heavy ion: '{}' selected as quantity {} and not 1\n?",
 					heavy.to_string(), nheavy_);
 			
-			const auto heavy_ion_label_rootex = heavy.chem_to_string(phy::Nucleus::Represent::Rootex, fmt_isotope);
-			const auto heavy_ion_label_pythex = heavy.chem_to_string(phy::Nucleus::Represent::Pythex, fmt_isotope);
+			const auto heavy_ion_label_rootex = heavy.chem_to_string(Nucleus::Represent::Rootex, fmt_isotope);
+			const auto heavy_ion_label_pythex = heavy.chem_to_string(Nucleus::Represent::Pythex, fmt_isotope);
 			if(nprotons > 1) {
 				rho_expression_rootex += fmt::format("#frac{{1}}{{#sqrt{{1 + {} m[p] / m[{}]}}}}"
 					" #sqrt{{", nprotons, heavy_ion_label_rootex);
@@ -459,8 +465,8 @@ int main(int argc, char* argv[]) {
 		}
 		case(RhoExpressionType::equinuclear): {
 			const auto& [nuc, nitems, _] = selected.back();
-			const auto nuc_label_rootex = nuc.chem_to_string(phy::Nucleus::Represent::Rootex, fmt_isotope);
-			const auto nuc_label_pythex = nuc.chem_to_string(phy::Nucleus::Represent::Pythex, fmt_isotope);
+			const auto nuc_label_rootex = nuc.chem_to_string(Nucleus::Represent::Rootex, fmt_isotope);
+			const auto nuc_label_pythex = nuc.chem_to_string(Nucleus::Represent::Pythex, fmt_isotope);
 
 			rho_expression_rootex += fmt::format("#sqrt{{#frac{{m[{}]}}{{{} m[p]}}}} #sqrt{{",
 				nuc_label_rootex, nitems);
@@ -482,8 +488,8 @@ int main(int argc, char* argv[]) {
 			break;
 		}
 		case(RhoExpressionType::full): {
-			const auto mother_label_rootex = mother.chem_to_string(phy::Nucleus::Represent::Rootex, fmt_isotope);
-			const auto mother_label_pythex = mother.chem_to_string(phy::Nucleus::Represent::Pythex, fmt_isotope);
+			const auto mother_label_rootex = mother.chem_to_string(Nucleus::Represent::Rootex, fmt_isotope);
+			const auto mother_label_pythex = mother.chem_to_string(Nucleus::Represent::Pythex, fmt_isotope);
 			rho_expression_rootex += fmt::format(
 				"#sqrt{{#sum_{{i=1}}^{{{}}} #sum_{{j=i+1}}^{{{}}} #frac{{m_{{i}} m_{{j}}{{ M[{}] m[p] }} #theta_{{ij}}^{{2}} }}",
 					sum_n_tracks_required, sum_n_tracks_required, mother_label_rootex);
@@ -553,7 +559,7 @@ int main(int argc, char* argv[]) {
 	if(rho_ex_type ==  RhoExpressionType::p) {
 		const Nucleus& hi = nuclei.front();
 		h2_rho_vs_theta->GetXaxis()->SetTitle(
-			Form("#theta(p, %s) [mrad]", hi.chem_to_string(phy::Nucleus::Represent::Rootex, fmt_isotope).c_str())
+			Form("#theta(p, %s) [mrad]", hi.chem_to_string(Nucleus::Represent::Rootex, fmt_isotope).c_str())
 		);
 	}
 
@@ -967,7 +973,10 @@ int main(int argc, char* argv[]) {
 		);
 
 	WARN("End-of-main\n");
-	rootApp.Run(); return 0;
+	
+	if(!hide_plots)
+		rootApp.Run();
+	return 0;
 }
 
 /* Target format: "4He,2" */
@@ -980,7 +989,7 @@ std::istream& operator>>(std::istream& is, SingleSelect& out) {
 		case(2) : {
 			Nucleus nuc;
 			try {
-				nuc = phy::Nucleus::get_ion(std::string{parts[0]}, true, "std::istream& operator>>");
+				nuc = Nucleus::get_ion(std::string{parts[0]}, true, "std::istream& operator>>");
 			} catch(std::exception& e) {
 				YELL("{}\n", e.what());
 				is.setstate(std::ios::failbit);
@@ -1009,8 +1018,8 @@ std::ostream& operator<<(std::ostream& os, const SingleSelect& x) {
 	return os << x.fragment << ':' << x.index;
 }
 
-std::vector<phy::Nucleus> flatten_selected(const Select& selected) {
-	std::vector<phy::Nucleus> out;
+std::vector<Nucleus> flatten_selected(const Select& selected) {
+	std::vector<Nucleus> out;
 	for(const auto& [nuc, nitems, _] : selected) {
 		for(u32 i=1; i <= nitems; ++i) {
 			out.push_back(nuc);
