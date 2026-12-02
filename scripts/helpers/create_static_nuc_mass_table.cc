@@ -6,6 +6,7 @@
 #include "TGeoManager.h"
 #include "TGeoElement.h"
 
+#include <cmath>
 #include <iostream>
 #include <iomanip>
 #include <fstream>
@@ -35,13 +36,21 @@ void dump_masses(std::ostream& os, int maxZ = 7, int maxA = 14) {
 		"  return 0;\n"
 		"};\n\n"
 	;
+
+	constexpr double atomic_mass_unit = 931.49410372; // MeV/c²
+	constexpr double electron_mass = 0.51099895069;   // MeV/c²
+	
 	for(int Z = 0; Z <= maxZ; ++Z) {
+		const double electron_binding_eV =
+			14.4381 * std::pow(Z, 2.39) + 1.55468e-6 * std::pow(Z, 5.35);
+
 		for(int A = Z; A <= maxA; ++A) {
 			const auto* nuclide = table->GetElementRN(A, Z);
 			if(!nuclide)
 				continue;
 
-			const double mass = A * 931.49410242 + nuclide->MassEx();
+			const double mass = A * atomic_mass_unit + nuclide->MassEx()
+				- Z * electron_mass + electron_binding_eV * 1e-6;
 
 			os << "template<> inline constexpr double mass<"
 				<< A << ',' << Z << ">() noexcept { return " << mass << "; }\n";

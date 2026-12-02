@@ -83,14 +83,14 @@ constexpr Interval elem_to_a2(AtomicNumber e) {
 }
 
 using rho_pad_config_t = std::tuple<
-	uint32_t, // Font-type
-	double,   // Font-size [inches]
-	bool      // Hide statistics box
+	u32,    // Font-type
+	double, // Font-size [inches]
+	bool    // Hide statistics box
 >;
 using decay_text_config_t = std::tuple<
-	double,  //  Font-size [inches]
-	bool,    // True = do fill, No = false
-	uint32_t // Fill color in hex
+	double, //  Font-size [inches]
+	bool,   // True = do fill, No = false
+	u32     // Fill color in hex
 >;
 
 struct SingleSelect {

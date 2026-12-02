@@ -12,23 +12,24 @@ using namespace phy;
 
 bool Nucleus::valid() const noexcept {
 	return A > 0 &&
-	       Z > 0 &&
-	       mass_opt().is_some() &&
-	      (N_electrons.is_none() ||
-	       N_electrons.unwrap() <= Z);
+		A >= Z &&
+		mass_opt().is_some() &&
+		N_electrons.value_or(0) <= Z;
+}
+
+double Nucleus::electron_mass() const noexcept {
+	return N_electrons.map([this](int n) {
+		const double binding = Z * Z * nuc::be
+			* (std::min(n, 2) + std::max(n - 2, 0) / 4.0);
+		return n * nuc::me - binding;
+	}).value_or(0.0);
 }
 
 Option<double> Nucleus::mass_opt() const noexcept {
 	const double m0 = phy::mass(A, Z);
 	if(!std::isfinite(m0)) return mnd::None;
 
-	const double electrons_mass = N_electrons.map([this](int n) {
-		const double binding = Z * Z * nuc::be
-			* (std::min(n, 2) + std::max(n - 2, 0) / 4.0);
-		return n * nuc::me - binding;
-	}).value_or(0.0);
-
-	return mnd::Some{m0 + electrons_mass};
+	return mnd::Some{ m0 + electron_mass() };
 }
 
 template<>
@@ -49,7 +50,7 @@ double Nucleus::mass_per_nucleon() const {
 
 double Nucleus::mass_of_constituents() const noexcept {
 	if(A == 0 || Z > A) return NAN;
-	return nuc::mp * Z + nuc::mn * (A - Z);
+	return nuc::mp * Z + nuc::mn * (A - Z) + electron_mass();
 }
 
 Option<u32> Nucleus::charge_state() const noexcept {

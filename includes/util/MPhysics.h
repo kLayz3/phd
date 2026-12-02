@@ -194,14 +194,16 @@ struct Nucleus {
 	u32 A = DEFAULT_A_PRIMARY;
 	u32 Z = DEFAULT_Z_PRIMARY;
 
-	/* Number of electrons, possibly not given. */
+	/* Number of electrons, possibly not given, which is indicated by the None variant.
+	 * N_electrons == Some{0} means explicitly 0 electrons, which None represents 'likely' 0. */
 	Option<u16> N_electrons;
 
-	/* Must have A,Z > 0, possibly N_electrons <= Z and defined mass. */
+	/* Must have A > 0, Z <= A, possibly N_electrons <= Z and defined mass. */
 	bool valid() const noexcept;
 
-	/* Returns the tabulated mass with electron corrections, or applies the policy
-	 * when the mass table has no entry. */
+	/* Returns the tabulated nuclear mass, if selected TotalMass policy. Throws on
+	 * non-tabulated nucleus. Constituents policy defaults to simply A*mp + (A-N)*mn
+	 * in this case and never throws. */
 	template<MassPolicy P = MassPolicy::TotalMass>
 	double mass() const noexcept(P == MassPolicy::Constituents);
 
@@ -209,6 +211,10 @@ struct Nucleus {
 
 	/* Sum of the nucleon masses. Returns NaN for invalid nucleon counts. */
 	double mass_of_constituents() const noexcept;
+
+	/* Total mass contributed by the electrons. Evaluates to the electron mass
+	 * minus the binding energy. */
+	double electron_mass() const noexcept;
 
 	inline constexpr double AoQ() const noexcept { return static_cast<double>(A) / Z; }
 

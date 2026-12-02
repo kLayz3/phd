@@ -327,16 +327,16 @@ template <
 			if(authoritative)
 				state->authoritative_seen = true;
 
-			std::ostringstream supplied, defaulted;
+			std::ostringstream supplied, defaulted; std::string sep{};
 			mnd::print_tuple(supplied, variable, 0, args.size());
 			if(args.size() < N) {
-				defaulted << ", ";
 				mnd::print_tuple(defaulted, variable, args.size());
+				sep = ", ";
 			}
-			WARN("Parsed {}option {} as {}{}\n",
+			WARN("Parsed {}option {} as {}{}{}\n",
 				styled(authoritative ? "authoritative " : "", fmt::emphasis::bold),
 				styled(name, mnd::style::bold_yellow),
-				styled(supplied.str(), mnd::style::bold_cyan),
+				styled(supplied.str(), mnd::style::bold_cyan), sep,
 				styled(defaulted.str(), mnd::style::bold_magenta));
 		},
 		description
