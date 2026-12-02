@@ -32,6 +32,18 @@
 			"daughters": ["4He", "p", "p"],
 			"excitation": 1670, // keV; 1st excited state
 			"width": 1160 // keV
+		},
+		"5": {
+			"mother": "7Be",
+			"daughters": ["6Li", "p"],
+			"excitation": 6730, // keV; ground state
+			"width": 1200 // keV
+		},
+		"6": {
+			"mother": "7Be",
+			"daughters": ["6Li", "p"],
+			"excitation": 7210, // keV; ground state
+			"width": 400 // keV
 		}
 	}
 }

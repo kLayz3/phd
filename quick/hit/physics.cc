@@ -224,7 +224,8 @@ int main(int argc, char* argv[]) {
 		if(*sFront != *sBack) {
 			WARN("Runsheet status for initial file '{}' is:\n{}\n", fileName.front(), *sFront);
 			fmt::println(stderr, ".. and for the final file '{}' is:\n{}\n{} . {}", fileName.back(), *sBack,
-				styled(">> does not match!", mnd::style::bold_red), "Is fine if you know what you're doing.");
+				styled(">> does not match!", mnd::style::bold_red),
+				styled("Is fine if you know what you're doing.", fmt::emphasis::bold));
 		}
 		run_info = std::move(sFront);
 	}
@@ -352,7 +353,7 @@ int main(int argc, char* argv[]) {
 			// If LHS elem's lower bound is smaller than RHS elem's upper bound, means their intervals overlap.
 		}
 	) != selected.end() ) {
-		ERROR("Two intervals from the 'selected' (-s,--select) field are overlapping. Not allowed");
+		WARN("Two intervals from the 'selected' (-s,--select) field are overlapping. Not allowed");
 	}
 	
 	RhoExpressionType rho_ex_type = RhoExpressionType::full;
@@ -557,7 +558,8 @@ int main(int argc, char* argv[]) {
 	}
 
 	mnd::Option<ThetaHistograms> h2_theta1_vs_theta2;
-	if( rho_ex_type == RhoExpressionType::p && selected.back().index == 2) {
+	if((rho_ex_type == RhoExpressionType::p && selected.back().index == 2)
+	 || rho_ex_type == RhoExpressionType::equinuclear) {
 		/* Have to do it hacked like this since std::array<T,2> is an aggregate type and cannot
 		 * "forward" constructors. */
 		h2_theta1_vs_theta2.emplace(theta_binning, rho_binning);
@@ -774,16 +776,37 @@ int main(int argc, char* argv[]) {
 				}
 
 				const mnd::geom::Line3D& heavy_track = tracks.front();
-				for(u32 i=1; i < n_tracks_selected; ++i) {
-					const double theta = phy::MRAD_CVT * tracks[i].AngleRelativeTo( heavy_track );
-					h2_rho_vs_theta->Fill(theta, rho_val);
+
+				if(rho_ex_type == RhoExpressionType::equinuclear) {
+					std::vector<f64> theta_values;
+					for(u32 i=0; i < n_tracks_selected; ++i) {
+						for(u32 j=i+1; j<n_tracks_selected; ++j) {
+							const double theta = phy::MRAD_CVT * tracks[i].AngleRelativeTo( tracks[j] );
+							theta_values.push_back(theta);
+						}
+					}
+					const u32 n_angles = (u32)theta_values.size();
+
+					for(u32 i=0; i<n_angles; ++i) {
+						h2_rho_vs_theta->Fill(theta_values[i], rho_val);
+						for(u32 j=0; j<n_angles; ++j) {
+							if(j == i) continue;
+							(*h2_theta1_vs_theta2)[0].Fill(theta_values[i], theta_values[j]);
+						}
+					}
+				} else {
+					for(u32 i=1; i < n_tracks_selected; ++i) {
+						const double theta = phy::MRAD_CVT * tracks[i].AngleRelativeTo( heavy_track );
+						h2_rho_vs_theta->Fill(theta, rho_val);
+					}
 				}
 
-				if(h2_theta1_vs_theta2.is_some()) {
+				if(h2_theta1_vs_theta2.is_some() && rho_ex_type != RhoExpressionType::equinuclear) {
 					const double theta1 = phy::MRAD_CVT * tracks[1].AngleRelativeTo( heavy_track );
 					const double theta2 = phy::MRAD_CVT * tracks[2].AngleRelativeTo( heavy_track );
 					const double t12 = phy::MRAD_CVT * tracks[2].AngleRelativeTo( tracks[1] );
 					(*h2_theta1_vs_theta2)[0].Fill(theta2, theta1);
+					(*h2_theta1_vs_theta2)[0].Fill(theta1, theta2);
 					(*h2_theta1_vs_theta2)[1].Fill(t12, rho_val);
 				}
 
