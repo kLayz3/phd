@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
@@ -167,7 +169,60 @@ RGBA rand_col();
 extern template std::ostream& mnd::col::operator<< <true >(std::ostream&, const mnd::col::RGBA& );
 extern template std::ostream& mnd::col::operator<< <false>(std::ostream&, const mnd::col::RGBA& );
 
-namespace mnd::hist {
+namespace mnd {
+namespace style {
+
+using Map = std::map<std::string, std::string>;
+
+struct UpperAxis {
+	inline constexpr static std::string_view descr =
+		"Use 'key:value;key:value'. Omitted keys keep their defaults.\n"
+		"  option --> ROOT TGaxis draw options\n"
+		"  tick_size --> Major tick length as a fraction of the axis length\n"
+		"  n_divisions --> ROOT division code or major,semimajor[,minor] counts\n"
+		"  line_width --> Line width for the axis and ticks\n"
+		"For example, --upper-axis-style='tick_size:0.035;n_divisions:210;line_width:2'";
+	static UpperAxis from(const Map& );
+
+	mnd::Option<std::string> option;
+	mnd::Option<f32> tick_size;
+	mnd::Option<NonZeroI32> n_divisions;
+	mnd::Option<NonZeroI32> line_width;
+};
+
+struct Line {
+	enum class Position { top , bottom };
+	inline constexpr static std::string_view descr =
+		"Omitted style keys keep their defaults.\n"
+		"  x0, y0         Start in histogram coordinates. Default to the lower-left frame corner.\n"
+		"  angle          Angle in degrees from the horizontal. Defaults to 90.\n"
+		"  length         Fraction of the frame height. Defaults to the frame edge.\n"
+		"  line_width     ROOT line width, rounded to the nearest integer\n"
+		"  line_style     ROOT line style code\n"
+		"  line_color     Line color as hex or r,g,b[,a]. Defaults to black.\n"
+		"  text           Optional ROOT TLatex label\n"
+		"  text_color     Label color as hex or r,g,b[,a]. Defaults to black.\n"
+		"  text_loc       Fraction along the visible line from 0 to 1. Defaults to 0.5.\n"
+		"  text_position  top or bottom. Defaults to top.\n"
+		"  text_sep       Label gap as a fraction of the frame height";
+	static Line from(const Map& );
+
+	mnd::Option<f32> line_width;
+	mnd::Option<std::string> text;
+	mnd::Option<f32> text_loc; // from 0 to 1. 0 is (x0,y0) and 1 is the end of the line
+	Position text_position = Position::top; // if a line is horizontal then text is on top. For 90deg, is on left.
+	mnd::Option<f32> text_sep; // Gap as a fraction of the frame height.
+	mnd::Option<f32> x0; // starting location, in x. If none then is set to y-axis position
+	mnd::Option<f32> y0; // starting location, in y. If none then is set to x-axis position.
+	mnd::Option<f32> angle;  // line angle in degrees. Default is 90deg == vertical. Angle assumed to be [0,180> .
+	mnd::Option<f32> length; // Fraction of the frame height. Defaults to the frame edge.
+	mnd::Option<i32> line_style;
+	mnd::Option<col::RGBA> line_color;
+	mnd::Option<col::RGBA> text_color;
+};
+} // namespace style
+
+namespace hist {
 
 struct TH1B {
 protected:
@@ -180,7 +235,8 @@ protected:
 	static std::mutex g_lock;
 };
 
-} // namespace mnd::hist
+} // namespace hist
+} // namespace mnd
 
 #define MND_FWD_DRAW(inner) \
 	inline void Draw(Option_t* options = "") { \
@@ -266,16 +322,21 @@ struct TH1P : public mnd::hist::TH1B {
 	MND_FWD_FCN(Fill, h);
 
 	/* Special Draw method. To also allow for the upper transformed x-axis.
-	 * First argument is the mapping x' = f(x),
-	 * Second argument is the inverse mapping x = g(x') ,
+	 * First  argument is the forward mapping x' = f(x) ,
+	 * Second argument is the inverse mapping x  = g(x') ,
 	 * where x is the standard lower x-axis,
 	 * and x' is the transformed upper axis. Mapping f(x) must be monotonic and invertible. */
 	void Draw(
 		std::function<double(double)> fwd, // x'= f(x) , lower x  → upper x'
 		std::function<double(double)> bck, // x = g(x'), upper x' → lower x
 		const char* top_title = "",
-		Option_t* options = ""
+		Option_t* options = "",
+		mnd::style::UpperAxis style = {}
 	);
+
+	/* Call after drawing the histogram. The histogram owns the line and its label.
+	 * Returns nullptr when there is no visible segment in the current frame. */
+	TLine* DrawLine(const mnd::style::Line& );
 
 	/* Draw while also fitting a small gauss-chan 🥺 👉👈 around the peak value. */
 	inline auto DrawAndFit (
@@ -448,8 +509,12 @@ struct TH2P : public mnd::hist::TH1B {
 		std::function<double(double)> fwd, // x'= f(x) , lower x  → upper x'
 		std::function<double(double)> bck, // x = g(x'), upper x' → lower x
 		const char* title = "",
-		Option_t* options = ""
+		Option_t* options = "",
+		mnd::style::UpperAxis style = {}
 	);
+
+	/* Same ownership and clipping as TH1P::DrawLine. */
+	TLine* DrawLine(const mnd::style::Line& );
 
 	inline bool IsInside(double x, double y) const noexcept {
 		return (
@@ -492,7 +557,8 @@ void TH2P::Draw<TH2P::X>(
 	std::function<double(double)>,
 	std::function<double(double)>,
 	const char*,
-	Option_t*
+	Option_t*,
+	mnd::style::UpperAxis
 );
 
 template<>
@@ -500,7 +566,8 @@ void TH2P::Draw<TH2P::Y>(
 	std::function<double(double)>,
 	std::function<double(double)>,
 	const char*,
-	Option_t*
+	Option_t*,
+	mnd::style::UpperAxis
 );
 template<> void TH2P::AppendToAxisTitle<TH2P::X>(std::string_view );
 template<> void TH2P::AppendToAxisTitle<TH2P::Y>(std::string_view );
@@ -651,7 +718,7 @@ inline double hi_y(TH2P* h2, double r=0) { return hi_y(&h2->h, r); };
 inline double lo_x(TH2P* h2, double r=0) { return lo_x(&h2->h, r); };
 inline double hi_x(TH2P* h2, double r=0) { return hi_x(&h2->h, r); };
 
-[[nodiscard ]] 
+[[nodiscard ]]
 inline TLine* vline(TH2D* h2, double x, double r = 0) {
 	TLine* line = new TLine( x, lo_y(h2,r), x, hi_y(h2,r) );
 	line->SetLineColor(kBlack);

@@ -24,6 +24,9 @@
 #include "monad/accessories/primitives.hxx"
 
 namespace mnd {
+#if defined(MND_NAMESPACE_RUSTIFIED_PRIMITIVES)
+using namespace literals;
+#endif
 
 /* Construct a quiet NAN with a specific mantissa payload
  * given as bytes of an 8-byte value. */
@@ -74,7 +77,7 @@ template<u32 nbits>
 u64 get_low_bits(f64 value) noexcept {
 	static_assert(nbits > 0 && nbits <= 52, "Must request to get between 1 and 52 bits.");
 	
-	constexpr u64 mask = (u64{1} << nbits) - 1;
+	constexpr u64 mask = (1_u64 << nbits) - 1;
 	u64 repr;
 	std::memcpy(&repr, &value, sizeof repr);
 	return repr & mask;
@@ -83,7 +86,7 @@ template<u32 nbits>
 u32 get_low_bits(f32 value) noexcept {
 	static_assert(nbits > 0 && nbits <= 23, "Must request to get between 1 and 52 bits.");
 	
-	constexpr u32 mask = (u32{1} << nbits) - 1;
+	constexpr u32 mask = (1_u32 << nbits) - 1;
 	u32 repr;
 	std::memcpy(&repr, &value, sizeof repr);
 	return repr & mask;
@@ -95,7 +98,7 @@ auto get_fbits(T , U ) = delete;
 template<u32 index>
 bool get_bit(f64 value) noexcept {
 	static_assert(index < 64);
-	constexpr u64 mask = (u64{1} << index);
+	constexpr u64 mask = (1_u64 << index);
 	u64 repr;
 	std::memcpy(&repr, &value, sizeof repr);
 	return repr & mask;
@@ -103,7 +106,7 @@ bool get_bit(f64 value) noexcept {
 template<u32 index>
 bool get_bit(f32 value) noexcept {
 	static_assert(index < 32);
-	constexpr u32 mask = (u32{1} << index);
+	constexpr u32 mask = (1_u32 << index);
 	u32 repr;
 	std::memcpy(&repr, &value, sizeof repr);
 	return repr & mask;
@@ -116,7 +119,7 @@ auto get_bit(T ) = delete;
 template<u32 index, bool val = true>
 void set_bit(f64& value) noexcept {
 	static_assert(index < 64);
-	constexpr u64 mask = (u64{1} << index);
+	constexpr u64 mask = (1_u64 << index);
 	u64 repr;
 	std::memcpy(&repr, &value, sizeof repr);
 	if constexpr(val) {
@@ -129,7 +132,7 @@ void set_bit(f64& value) noexcept {
 template<u32 index, bool val = true>
 void set_bit(f32& value) noexcept {
 	static_assert(index < 32);
-	constexpr u32 mask = (u32{1} << index);
+	constexpr u32 mask = (1_u32 << index);
 	u32 repr;
 	std::memcpy(&repr, &value, sizeof repr);
 	if constexpr(val) {
@@ -147,7 +150,7 @@ void set_low_bits(f64& number, u64 value) noexcept {
 	static_assert(nbits > 0 && nbits <= 52, "Must request to set between 1 and 52 bits.");
 	u64 repr;
 	std::memcpy(&repr, &number, sizeof repr);
-	constexpr u64 BIT_MASK  = (u64{1} << nbits) - 1;
+	constexpr u64 BIT_MASK  = (1_u64 << nbits) - 1;
 	constexpr u64 BIT_NMASK = ~BIT_MASK;
 	
 	repr = (repr & BIT_NMASK) | (value & BIT_MASK);
@@ -158,7 +161,7 @@ void set_low_bits(f32& number, u32 value) noexcept {
 	static_assert(nbits > 0 && nbits <= 23, "Must request to set between 1 and 23 bits.");
 	u32 repr;
 	std::memcpy(&repr, &number, sizeof repr);
-	constexpr u32 BIT_MASK  = (u32{1} << nbits) - 1;
+	constexpr u32 BIT_MASK  = (1_u32 << nbits) - 1;
 	constexpr u32 BIT_NMASK = ~BIT_MASK;
 	
 	repr = (repr & BIT_NMASK) | (value & BIT_MASK);

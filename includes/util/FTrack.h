@@ -470,7 +470,7 @@ template <
 		const size_t n_current = N();
 		u32 mask = 0x0;
 		for(size_t i=0; i < n_current; ++i) {
-			mask |= (u32{1} << layer_i[i]);
+			mask |= (1_u32 << layer_i[i]);
 		}
 		return mask;
 	}

@@ -51,6 +51,81 @@ decltype(auto) format_value(const T& value) {
 		return std::string(CLI::detail::to_string(value));
 }
 
+template<typename Map>
+Map parse_map(const std::string& input, const std::string& name, std::array<char, 2> seps, Map parsed) {
+	using K = typename Map::key_type;
+	using V = typename Map::mapped_type;
+
+	auto fail = [&name](std::string message) {
+		throw CLI::ValidationError(name, std::move(message));
+	};
+
+	/* Reject empty fields, including trailing separators. */
+	auto split = [&fail](const std::string& text, char sep) {
+		if(text.empty() || text.back() == sep)
+			fail("Empty field in map argument.");
+
+		std::vector<std::string> parts;
+		std::istringstream stream{text};
+
+		for(std::string part; std::getline(stream, part, sep);) {
+			if(part.empty())
+				fail("Empty field in map argument.");
+
+			parts.push_back(std::move(part));
+		}
+
+		return parts;
+	};
+
+	for(const auto& entry : split(input, seps[1])) {
+		const auto kv_sep_it = entry.find(seps[0]);
+
+		if(kv_sep_it == std::string::npos || kv_sep_it == 0 || kv_sep_it + 1 == entry.size()
+			|| entry.find(seps[0], kv_sep_it + 1) != std::string::npos
+		) {
+			fail(std::string{"Expected KEY"}
+				+ seps[0] + "VALUE in '" + entry + "' without additional delimiters.");
+		}
+
+		const auto key_text = entry.substr(0, kv_sep_it);
+
+		K key{};
+		V value{};
+
+		if constexpr(std::is_enum_v<K>) {
+			const auto converted = magic_enum::enum_cast<K>(key_text);
+			if(!converted)
+				fail("Invalid map key '" + key_text + "'.");
+
+			key = *converted;
+		} else {
+			if(!CLI::detail::lexical_cast(key_text, key))
+				fail("Invalid map key '" + key_text + "'.");
+		}
+
+		if constexpr(std::is_same_v<V, std::string>) {
+			value = entry.substr(kv_sep_it + 1);
+		} else {
+			const auto values = split(entry.substr(kv_sep_it + 1), ',');
+
+			/* Explicitly require every array element. */
+			if constexpr(mnd::meta::is_an_array_v<V>) {
+				if(values.size() != mnd::meta::is_an_array<V>::size)
+					fail("Wrong number of array elements in '" +
+						entry + "'.");
+			}
+
+			if(!CLI::detail::lexical_conversion<V, V>(values, value))
+				fail("Invalid map value in '" + entry + "'.");
+		}
+
+		if(!parsed.emplace(std::move(key), std::move(value)).second)
+			fail("Duplicate map key '" + key_text + "'.");
+	}
+	return parsed;
+}
+
 } //namespace mnd::cli::detail
 
 namespace mnd::type_traits {
@@ -395,74 +470,8 @@ template<
 			if(authoritative || append)
 				input.erase(input.begin());
 
-			auto fail = [&name](std::string message) {
-				throw CLI::ValidationError(name, std::move(message));
-			};
-
-			/* Reject empty fields, including trailing separators. */
-			auto split = [&fail](const std::string& text, char sep) {
-				if(text.empty() || text.back() == sep)
-					fail("Empty field in map argument.");
-
-				std::vector<std::string> parts;
-				std::istringstream stream{text};
-
-				for(std::string part; std::getline(stream, part, sep);) {
-					if(part.empty())
-						fail("Empty field in map argument.");
-
-					parts.push_back(std::move(part));
-				}
-
-				return parts;
-			};
-
-			/* Preserve the comparator and allocator, but replace the
-			 * contents only after every entry has been validated. */
-			Map parsed(variable.key_comp(), variable.get_allocator());
-
-			for(const auto& entry : split(input, seps[1])) {
-				const auto kv_sep_it = entry.find(seps[0]);
-
-				if(kv_sep_it == std::string::npos || kv_sep_it == 0 || kv_sep_it + 1 == entry.size()
-					|| entry.find(seps[0], kv_sep_it + 1) != std::string::npos
-				) {
-					fail(std::string{"Expected KEY"}
-						+ seps[0] + "VALUE in '" + entry + "' without additional delimiters.");
-				}
-
-				const auto key_text = entry.substr(0, kv_sep_it);
-
-				/* Values could be a sequence, such as std::vector, or std::array,... */
-				const auto values = split(entry.substr(kv_sep_it + 1), ',');
-
-				K key{};
-				V value{};
-				
-				if constexpr(std::is_enum_v<K>) {
-					const auto converted = magic_enum::enum_cast<K>(key_text);
-					if(!converted)
-						fail("Invalid map key '" + key_text + "'.");
-
-					key = *converted;
-				} else {
-					if(!CLI::detail::lexical_cast(key_text, key))
-						fail("Invalid map key '" + key_text + "'.");
-				}
-
-				/* Explicitly require every array element. */
-				if constexpr(mnd::meta::is_an_array_v<V>) {
-					if(values.size() != mnd::meta::is_an_array<V>::size)
-						fail("Wrong number of array elements in '" +
-							entry + "'.");
-				}
-
-				if(!CLI::detail::lexical_conversion<V, V>(values, value))
-					fail("Invalid map value in '" + entry + "'.");
-
-				if(!parsed.emplace(std::move(key), std::move(value)).second)
-					fail("Duplicate map key '" + key_text + "'.");
-			}
+			auto parsed = mnd::cli::detail::parse_map(
+				input, name, seps, Map(variable.key_comp(), variable.get_allocator()));
 
 			if(state->authoritative_seen && !authoritative)
 				return;
@@ -666,6 +675,33 @@ CLI::Option* add_logged_option_seq (
 	)->trigger_on_parse();
 
 	return opt;
+}
+
+/* Each occurrence supplies one complete map in argument order. */
+template<typename K, typename V, typename Compare, typename Alloc>
+CLI::Option* add_logged_option_seq(
+	CLI::App& app,
+	const std::string& name,
+	std::vector<std::map<K, V, Compare, Alloc>>& variable,
+	const std::string& description,
+	std::array<char, 2> seps = {':', ';'}
+) {
+	using Map = std::map<K, V, Compare, Alloc>;
+
+	return app.add_option_function<std::string>(
+		name,
+		[&variable, name, seps](const std::string& input) {
+			auto& parsed = variable.emplace_back(mnd::cli::detail::parse_map(input, name, seps, Map{}));
+			WARN("Appended option {} as {}\n",
+				styled(name, mnd::style::bold_yellow),
+				styled(mnd::cli::detail::format_value(parsed), mnd::style::bold_cyan));
+		},
+		description
+	)
+	->type_size(1)
+	->expected(1)
+	->delimiter('\0')
+	->trigger_on_parse();
 }
 
 template<typename T>

@@ -88,10 +88,11 @@ using rho_pad_config_t = std::tuple<
 	bool    // Hide statistics box
 >;
 using decay_text_config_t = std::tuple<
-	double, //  Font-size [inches]
+	double, // Font-size [inches]
 	bool,   // True = do fill, No = false
 	u32     // Fill color in hex
 >;
+constexpr auto rv_e_key = "energy";
 
 struct SingleSelect {
 	Nucleus fragment;
@@ -140,9 +141,13 @@ int main(int argc, char* argv[]) {
 	Option<double> py_linewidth;
 	Option<RGBA> py_fillcol = mnd::Some{ DEFAULT_FILL_COL_EX };
 	Option<RGBA> py_linecol;
+
+	mnd::style::Map ua_style;
+	std::vector<mnd::style::Map> rv_style;
 	
 	bool hide_platex_coeffs = false;
 	bool hide_rho_title = false;
+	bool keep_simple = false;
 	bool hide_plots = false;
 
 	add_logged_option(app, "-f,--file", fileName, "Pass one or more file names, delimited by ','")
@@ -208,14 +213,35 @@ int main(int argc, char* argv[]) {
 		"Hide the PLatex generated text in the bottom-right canvas of multiplicity-related canvas.");
 	add_logged_flag(app, "--hide-rho-title,!--show-rho-title", hide_rho_title,
 		"Hide ρ-histogram title and the equation.");
+	add_logged_flag(app, "--keep-simple,!--no-simple", keep_simple,
+		"Keep the ρ-axis label simple as \"ρ [mrad]\" instead of having it also say beta-corrected. "
+		"Remove the histogram title, as in Physical Review C author guidelines (https://journals.aps.org/prc/info/infoC.html)");
 	add_logged_flag(app, "--hide-plots,!--show-plots", hide_plots,
 		"Save plots without opening ROOT windows.");
+	add_logged_option(app, "--upper-axis-style", ua_style, fmt::format(
+		"Style the upper axis on ρ-related plots. {}", mnd::style::UpperAxis::descr)
+	);
+	add_logged_option_seq(app, "--rho-line", rv_style, fmt::format(
+		"Add one line to the ρ histogram per occurrence. Use 'key=value;key=value' and supply energy in MeV. {}",
+		mnd::style::Line::descr), {'=', ';'}
+	);
 
 	bool test = false;
 	add_logged_flag(app, "--test", test, "Test the CLI. Once parsed, just exit the program.");
 
 	CLI11_PARSE(app, argc, argv);
 	
+	std::vector<std::pair<f64, mnd::style::Line>> rho_lines;
+	rho_lines.reserve(rv_style.size());
+	for(const auto& rv : rv_style) {
+		const auto field = rv.find(rv_e_key);
+		const Option<f64> energy = (field == rv.end()) ? None : mnd::stof<f64>(field->second);
+		if(energy.is_none() || !std::isfinite(*energy) || *energy < 0)
+			ERROR("Each --rho-line needs a finite, nonnegative '{}' in MeV. Got {}", rv_e_key, rv);
+
+		rho_lines.emplace_back(*energy, mnd::style::Line::from(rv));
+	}
+
 	if(test) return 0;
 	if(fileName.size() == 0)
 		ERROR("To continue, must supply at least one file name!\n");
@@ -539,17 +565,17 @@ int main(int argc, char* argv[]) {
 	auto h1_angle_ex = TH1P{"((h1_angle_ex)) #rho [mrad]@#rho value", DEFAULT_FILL_COL_EX,
 		rho_binning[0], rho_binning[1], rho_binning[2]
 	};
-	if(!hide_rho_title) {
-		h1_angle_ex->SetTitle( rho_expression_rootex.c_str() );
-	}
+	if(!hide_rho_title) { h1_angle_ex->SetTitle( rho_expression_rootex.c_str() ); }
+	if(keep_simple)     { h1_angle_ex->SetTitle(""); }
+
 	auto h2_vertex_z = TH2P{"#rho [mrad]:Vertex z [mm]@Traced by the FOOT", 140, -80, 80,
 		rho_binning[0], rho_binning[1], rho_binning[2]};
 	auto h2_vertex_x = TH2P{"#rho [mrad]:Vertex x [mm]@Traced by the FOOT", 140, -60, 60,
 		rho_binning[0], rho_binning[1], rho_binning[2]};
-	if(do_scaling) {
-		h1_angle_ex.AppendToAxisTitle(" (beta corrected)"sv);
-		h2_vertex_z.AppendToAxisTitle(" (beta corrected)"sv);
-		h2_vertex_x.AppendToAxisTitle(" (beta corrected)"sv);
+	if(do_scaling & !keep_simple) {
+		h1_angle_ex.AppendToAxisTitle(R"( (#{beta}-corrected))"sv);
+		h2_vertex_z.AppendToAxisTitle(R"( (#{beta}-corrected))"sv);
+		h2_vertex_x.AppendToAxisTitle(R"( (#{beta}-corrected))"sv);
 	}
 	auto h2_nlayers_hit = TH2P{"N layers hit in a track:Track Index [0,1,..N-1]@Full FOOT system, smaller x-axis means larger Q particle",
 		10, -0.5, 9.5,   RNFOOTHit::N_PAIRS, 0.5, RNFOOTHit::N_PAIRS+0.5 };
@@ -874,34 +900,44 @@ int main(int argc, char* argv[]) {
 	[C = C_Tl_to_rho](double Tl /* [MeV] */) -> double /* [mrad] */ {
 		return phy::MRAD_CVT * C * std::sqrt(Tl);
 	};
+
 	TCanvas* ct = new TCanvas("Physics", "Recognized tracks and angles", 2150, 1400);
 	ct->Divide(2,2);
-	ct->cd(1); h2_rho_vs_theta.Draw("COLZ");
-	ct->cd(2); h2_vertex_x.Draw<TH2P::Y>(
+	ct->cd(1); h1_angle_ex.Draw(
 		f_rho_to_Tl,
 		f_Tl_to_rho,
 		"Q_{#perp}  [MeV]",
-		"COLZ"
-	);
-	ct->cd(3); h1_angle_ex.Draw(
-		f_rho_to_Tl,
-		f_Tl_to_rho,
-		"Q_{#perp}  [MeV]",
-		"HIST"
+		"HIST",
+		mnd::style::UpperAxis::from(ua_style)
 	);
 	h1_angle_ex->SetStats(std::get<2>(rho_config));
 	if(auto* title = dynamic_cast<TPaveText*>(gPad->GetPrimitive("title"));
-		!hide_rho_title && title) {
+		!hide_rho_title && title)
+	{
 		title->SetTextFont( std::get<0>(rho_config) );
 		title->SetTextSize( std::get<1>(rho_config) );
 		title->SetBorderSize(6);
 		title->SetShadowColor( (0x343434_c).GetColorCode() );
 	}
+	for(auto& [energy, line] : rho_lines) {
+		line.x0 = mnd::Some{static_cast<f32>(f_Tl_to_rho(energy))};
+		h1_angle_ex.DrawLine(line);
+	}
+
+	ct->cd(2); h2_rho_vs_theta.Draw("COLZ");
+	ct->cd(3); h2_vertex_x.Draw<TH2P::Y>(
+		f_rho_to_Tl,
+		f_Tl_to_rho,
+		"Q_{#perp}  [MeV]",
+		"COLZ",
+		mnd::style::UpperAxis::from(ua_style)
+	);
 	ct->cd(4); h2_vertex_z.Draw<TH2P::Y>(
 		f_rho_to_Tl,
 		f_Tl_to_rho,
 		"Q_{#perp}  [MeV]",
-		"COLZ"
+		"COLZ",
+		mnd::style::UpperAxis::from(ua_style)
 	);
 
 	TCanvas* ct2 = new TCanvas("Physics2", "Recognized tracks and more", 2150, 1400);

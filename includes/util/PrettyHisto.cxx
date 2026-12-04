@@ -1,20 +1,29 @@
 /* pybind11 stuff must be first to be included. */
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <pybind11/numpy.h>
 #include <pybind11/embed.h>
 #include <pybind11/pytypes.h>
+#include <sstream>
 #include <stdexcept>
 #include <csignal>
+#include <limits>
+#include <memory>
 #include <string>
 #include <charconv>
 
-#include "PrettyHisto.h"
+#include "util/PrettyHisto.h"
+#include "util/FromChars.h"
+#include "util/Iterator.hxx"
+#include "util/TextUtils.h"
 #include "monad/accessories/formatting.hxx"
 #include "RtypesCore.h"
 #include "TGraph.h"
 #include "TGraphErrors.h"
+#include "TMath.h"
+#include "TString.h"
 #include <TVirtualPad.h>
 #include "TROOT.h"
 
@@ -132,13 +141,250 @@ TH2P::~TH2P() {
 template class ZoomableTGaxis<TH2P::X>;
 template class ZoomableTGaxis<TH2P::Y>;
 
+mnd::style::UpperAxis mnd::style::UpperAxis::from(
+	const mnd::style::Map& info
+) {
+	typename std::remove_reference_t<decltype(info)>::const_iterator it;
+	const auto end = info.end();
+
+	mnd::style::UpperAxis value {};
+	if(it = info.find("option"); it != end) {
+		value.option = Some{it->second};
+	}
+	if(it = info.find("tick_size"); it != end) {
+		value.tick_size = Some{
+			mnd::stof<f32>(it->second).unwrap_with([&] {
+				return fmt::format("Invalid parse for '{}' key to f32. Got '{}'",
+					it->first, it->second);
+			})
+		};
+	}
+	if(it = info.find("n_divisions"); it != end) {
+		value.n_divisions = Some{
+			mnd::stoi(it->second)
+				.or_else([&]() -> mnd::Option<i32> {
+					const auto parts = mnd::split_view(it->second, ',');
+					if(parts.size() != 2 && parts.size() != 3)
+						return mnd::None;
+
+					auto parse_count = [](auto pos) -> i32 {
+						return mnd::stoi(mnd::trim(*pos))
+							.filter([](i32 n) { return n >= 0 && n <= 99; })
+							.unwrap_with([&] {
+								return fmt::format("Invalid n_divisions count '{}'. Expected an integer from 0 to 99.", *pos);
+							});
+					};
+
+					auto counts = mnd::iter(parts);
+					const i32 n_major     = counts.next().map(parse_count).unwrap();
+					const i32 n_semimajor = counts.next().map(parse_count).unwrap();
+					const i32 n_minor     = counts.next().map(parse_count).value_or(0);
+					return mnd::Some{n_major + 100*n_semimajor + 10000*n_minor};
+				})
+				.unwrap_with([&] {
+					return fmt::format("Invalid n_divisions '{}'. Expected a ROOT division code or two or three comma-separated counts.",
+						it->second);
+				})
+		};
+	}
+	if(it = info.find("line_width"); it != end) {
+		value.line_width = Some{
+			mnd::stoi(it->second).unwrap_with([&] {
+				return fmt::format("Invalid parse for '{}' key to i32. Got '{}'",
+					it->first, it->second);
+			})
+		};
+	}
+	return value;
+}
+
+
+mnd::style::Line mnd::style::Line::from(const mnd::style::Map& info) {
+	auto parse_float = [&](const char* key) -> mnd::Option<f32> {
+		const auto it = info.find(key);
+		if(it == info.end())
+			return mnd::None;
+
+		return Some{mnd::stof<f32>(it->second).unwrap_with([&] {
+			return fmt::format("Invalid line '{}' value '{}'. Expected a number.", key, it->second);
+		})};
+	};
+
+	auto parse_rgba = [&](const char* key) -> mnd::Option<col::RGBA> {
+		const auto it = info.find(key);
+		if(it == info.end())
+			return mnd::None;
+
+		std::istringstream input{it->second};
+		col::RGBA color;
+		if(!(input >> color) || !(input >> std::ws).eof())
+			throw std::invalid_argument(fmt::format("Invalid line '{}' color '{}'.", key, it->second));
+
+		return Some{color};
+	};
+
+	Line value {};
+	value.line_width = parse_float("line_width");
+	value.line_color = parse_rgba("line_color");
+	value.text_color = parse_rgba("text_color");
+	value.text_loc = parse_float("text_loc");
+	value.text_sep = parse_float("text_sep");
+	value.x0 = parse_float("x0");
+	value.y0 = parse_float("y0");
+	value.angle = parse_float("angle");
+	value.length = parse_float("length");
+
+	if(const auto it = info.find("line_style"); it != info.end()) {
+		value.line_style = Some{mnd::stoi(it->second).unwrap_with([&] {
+			return fmt::format("Invalid line_style '{}'. Expected an integer.", it->second);
+		})};
+	}
+	if(const auto it = info.find("text"); it != info.end())
+		value.text = Some{it->second};
+	if(const auto it = info.find("text_position"); it != info.end()) {
+		if(it->second == "bottom")
+			value.text_position = Position::bottom;
+		else if(it->second != "top")
+			throw std::invalid_argument(fmt::format("Invalid text_position '{}'. Expected top or bottom.", it->second));
+	}
+
+	return value;
+}
+
+namespace {
+
+class FrameLine : public TLine {
+public:
+	using TLine::TLine;
+
+	void Paint(Option_t* option) override {
+		if(auto* pad = gPad) {
+			const bool clip_frame = pad->TestBit(TGraph::kClipFrame);
+			pad->SetBit(TGraph::kClipFrame);
+			TLine::Paint(option);
+			pad->SetBit(TGraph::kClipFrame, clip_frame);
+		}
+	}
+};
+
+} // namespace
+
+static TLine* draw_line_(TH1& h, const mnd::style::Line& style) {
+	auto* pad = gPad;
+	if(!pad || !pad->GetListOfPrimitives()->FindObject(&h))
+		throw std::logic_error("Draw the histogram in the active pad before calling DrawLine.");
+
+	pad->Update();
+	const double xmin = pad->GetUxmin(), xmax = pad->GetUxmax();
+	const double ymin = pad->GetUymin(), ymax = pad->GetUymax();
+	const double frame_w = pad->XtoAbsPixel(xmax) - pad->XtoAbsPixel(xmin);
+	const double frame_h = pad->YtoAbsPixel(ymin) - pad->YtoAbsPixel(ymax);
+	if(!(frame_w > 0 && frame_h > 0))
+		throw std::logic_error("DrawLine requires a nonempty histogram frame.");
+
+	const double angle = style.angle.value_or(90.f);
+	if(!(angle >= 0 && angle < 180))
+		throw std::invalid_argument("DrawLine angle must be in [0, 180) degrees.");
+	if(style.length.is_some() && (!std::isfinite(*style.length) || *style.length <= 0))
+		throw std::invalid_argument("DrawLine length must be finite and positive.");
+	if(style.line_width.is_some() && (!(*style.line_width >= 0) ||
+			*style.line_width > std::numeric_limits<Width_t>::max()))
+		throw std::invalid_argument("DrawLine line_width is outside the ROOT width range.");
+	if(style.line_style.is_some() && (*style.line_style < 1 ||
+			*style.line_style > std::numeric_limits<Style_t>::max()))
+		throw std::invalid_argument("DrawLine line_style is outside the ROOT style range.");
+
+	auto origin = [](const mnd::Option<f32>& coord, double fallback, bool log_axis) {
+		if(coord.is_none())
+			return fallback;
+		if(!std::isfinite(*coord) || (log_axis && *coord <= 0))
+			throw std::invalid_argument("DrawLine coordinates must be finite and positive on logarithmic axes.");
+		return log_axis ? std::log10(static_cast<double>(*coord)) : static_cast<double>(*coord);
+	};
+
+	// One unit of length is the displayed frame height, independent of the axis units.
+	const double x_scale = (xmax - xmin) * frame_h / frame_w;
+	const double y_scale = ymax - ymin;
+	const double radians = angle * TMath::DegToRad();
+	const double sine = std::sin(radians), cosine = angle == 90 ? 0 : std::cos(radians);
+	const double dx = x_scale * cosine, dy = y_scale * sine;
+	const double x0 = origin(style.x0, xmin, pad->GetLogx());
+	const double y0 = origin(style.y0, ymin, pad->GetLogy());
+	const double inf = std::numeric_limits<double>::infinity();
+	const double x_limit = dx == 0 ? inf : ((dx > 0 ? xmax : xmin) - x0) / dx;
+	const double y_limit = dy == 0 ? inf : (ymax - y0) / dy;
+	const double length = std::min({x_limit, y_limit, style.length.is_some() ? *style.length : inf});
+	if(length <= 0)
+		return nullptr;
+
+	double x[] = {x0, x0 + length*dx};
+	double y[] = {y0, y0 + length*dy};
+	if(pad->Clip(x, y, xmin, ymin, xmax, ymax) == 2 || (x[0] == x[1] && y[0] == y[1]))
+		return nullptr;
+
+	auto line = std::make_unique<FrameLine>(pad->PadtoX(x[0]), pad->PadtoY(y[0]), pad->PadtoX(x[1]), pad->PadtoY(y[1]));
+	if(style.line_color.is_some())
+		line->SetLineColorAlpha(style.line_color->GetColorCode(), style.line_color->a);
+	else
+		line->SetLineColor(kBlack);
+	if(style.line_width.is_some())
+		line->SetLineWidth(static_cast<Width_t>(std::lround(*style.line_width)));
+	if(style.line_style.is_some())
+		line->SetLineStyle(static_cast<Style_t>(*style.line_style));
+
+	std::unique_ptr<TLatex> label;
+	if(style.text.is_some() && !style.text->empty()) {
+		const double loc = style.text_loc.value_or(0.5f);
+		const double sep = style.text_sep.value_or(0.012f);
+		if(!(loc >= 0 && loc <= 1) || !std::isfinite(sep) || sep < 0)
+			throw std::invalid_argument("DrawLine text_loc must be in [0, 1] and text_sep must be finite and nonnegative.");
+
+		const bool top = style.text_position == mnd::style::Line::Position::top;
+		const double offset = top ? sep : -sep;
+		const double label_x = x[0] + loc*(x[1] - x[0]) - offset*x_scale*sine;
+		const double label_y = y[0] + loc*(y[1] - y[0]) + offset*y_scale*cosine;
+		label = std::make_unique<TLatex>(pad->PadtoX(label_x), pad->PadtoY(label_y), style.text->c_str());
+		if(style.text_color.is_some())
+			label->SetTextColorAlpha(style.text_color->GetColorCode(), style.text_color->a);
+		else
+			label->SetTextColor(kBlack);
+		label->SetTextAngle(angle > 90 ? angle - 180 : angle);
+		label->SetTextAlign(top == (angle <= 90) ? 21 : 23);
+	}
+
+	// HIST suppresses the histogram's function list when painting.
+	const bool draw_on_pad = TString(h.GetDrawOption()).Contains("HIST", TString::kIgnoreCase);
+	auto* functions = h.GetListOfFunctions();
+	functions->Add(line.get());
+	auto* result = line.release();
+	if(draw_on_pad)
+		pad->Add(result);
+	if(label) {
+		functions->Add(label.get());
+		auto* annotation = label.release();
+		if(draw_on_pad)
+			pad->Add(annotation);
+	}
+	pad->Modified();
+	return result;
+}
+
+TLine* TH1P::DrawLine(const mnd::style::Line& style) {
+	return draw_line_(h, style);
+}
+
+TLine* TH2P::DrawLine(const mnd::style::Line& style) {
+	return draw_line_(h, style);
+}
+
 template<TH2P::EOrientation_ o>
 static void draw_base_(
 	TH1& h,
 	std::function<double(double)>&& fwd,  // x'= f(x) , lower x  → upper x'
 	std::function<double(double)>&& bck,  // x = g(x'), upper x' → lower x
 	const char* top_title,
-	Option_t* options
+	Option_t* options,
+	const mnd::style::UpperAxis& style
 ) {
 	constexpr double right_axis_position_ratio = 0.91;
 	constexpr double margin_offset_top   = 0.15;
@@ -206,14 +452,22 @@ static void draw_base_(
 	mapping->SetNpx(10000);
 	h.GetListOfFunctions()->Add(mapping);
 
-	const char* chopt = (o == TH2P::X) ? "-" : "+L";
+	auto chopt = style.option.value_or((o == TH2P::X) ? "-" : "+L");
+	// ROOT only uses SetTickSize when the axis option includes S.
+	if(style.tick_size.is_some() && chopt.find('S') == std::string::npos)
+		chopt += 'S';
 	auto* top = new ZoomableTGaxis<o>(
 		mapping->GetName(),
 		std::move(fwd),
 		xmin, xmax,
 		tf1_label_fwd.c_str(),
-		50510, chopt
+		style.n_divisions.value_or(50510), chopt.c_str()
 	);
+
+	if(style.tick_size.is_some())
+		top->SetTickSize(*style.tick_size);
+	if(style.line_width.is_some())
+		top->SetLineWidth(*style.line_width);
 
 	top->SetTitle(top_title);
 	
@@ -244,9 +498,10 @@ void TH1P::Draw(
 	std::function<double(double)> fwd, // x'= f(x) , lower x  → upper x'
 	std::function<double(double)> bck, // x = g(x'), upper x' → lower x
 	const char* top_title,
-	Option_t* options
+	Option_t* options,
+	mnd::style::UpperAxis style
 ) {
-	draw_base_<TH2P::X>(h, std::move(fwd), std::move(bck), top_title, options);
+	draw_base_<TH2P::X>(h, std::move(fwd), std::move(bck), top_title, options, style);
 }
 
 template<>
@@ -254,18 +509,20 @@ void TH2P::Draw<TH2P::X>(
 	std::function<double(double)> fwd, // x'= f(x) , lower x  → upper x'
 	std::function<double(double)> bck, // x = g(x'), upper x' → lower x
 	const char* top_title,
-	Option_t* options
+	Option_t* options,
+	mnd::style::UpperAxis style
 ) {
-	draw_base_<TH2P::X>(h, std::move(fwd), std::move(bck), top_title, options);
+	draw_base_<TH2P::X>(h, std::move(fwd), std::move(bck), top_title, options, style);
 }
 template<>
 void TH2P::Draw<TH2P::Y>(
 	std::function<double(double)> fwd, // x'= f(x) , lower x  → upper x'
 	std::function<double(double)> bck, // x = g(x'), upper x' → lower x
 	const char* top_title,
-	Option_t* options
+	Option_t* options,
+	mnd::style::UpperAxis style
 ) {
-	draw_base_<TH2P::Y>(h, std::move(fwd), std::move(bck), top_title, options);
+	draw_base_<TH2P::Y>(h, std::move(fwd), std::move(bck), top_title, options, style);
 }
 
 namespace py = pybind11;

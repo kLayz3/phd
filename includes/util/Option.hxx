@@ -252,8 +252,7 @@ public:
 	/* fn or_else<F>(self, f: F) -> Option<T>, where F() -> Option<T> */
 	template<typename F>
 	constexpr Derived or_else( F&& f ) const&
-		noexcept(Derived(
-			noexcept(is_some() ? self() : std::invoke(std::forward<F>(f)))))
+		noexcept(noexcept(is_some() ? self() : std::invoke(std::forward<F>(f))))
 	{
 		static_assert(std::is_same_v<
 			type_traits::remove_cvref_t<std::invoke_result_t<F>>, Derived
@@ -262,8 +261,7 @@ public:
 	};
 	template<typename F>
 	constexpr Derived or_else( F&& f ) &&
-		noexcept(Derived(
-			noexcept(is_some() ? self() : std::invoke(std::forward<F>(f)))))
+		noexcept(noexcept(is_some() ? std::move(self()) : std::invoke(std::forward<F>(f))))
 	{
 		static_assert(std::is_same_v<
 			type_traits::remove_cvref_t<std::invoke_result_t<F>>, Derived
