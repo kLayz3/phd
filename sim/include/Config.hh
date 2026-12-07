@@ -7,7 +7,7 @@ namespace cfg {
 
 // EM production cuts.  Keep the usual fine cut for everything except
 // secondary electrons: a large e- range cut strongly suppresses explicit
-// delta-ray tracks while retaining their sub-threshold energy transfer in
+// δ-electron tracks while retaining their sub-threshold energy transfer in
 // the continuous ionisation energy loss.
 inline const G4double defaultProductionCut = 0.1 * mm;
 inline const G4double deltaElectronRangeCut = 10.0 * mm;

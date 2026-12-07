@@ -76,6 +76,31 @@
 		template<> struct tuple_element<INDEX, TYPE> { using type = typename TYPE::type_##INDEX; }; \
 	} \
 
+namespace mnd::json_detail {
+
+template<std::size_t I, typename T>
+void write_field(nlohmann::json& j, const T& obj) {
+	j[T::template get_name<I>()] = obj.template get<I>();
+}
+
+template<std::size_t I, typename T>
+void read_field(const nlohmann::json& j, T& obj) {
+	if(const auto it = j.find(T::template get_name<I>()); it != j.end())
+		it->get_to(obj.template get<I>());
+}
+
+template<typename T, std::size_t... Is>
+void write_fields(nlohmann::json& j, const T& obj, std::index_sequence<Is...>) {
+	(..., write_field<Is>(j, obj));
+}
+
+template<typename T, std::size_t... Is>
+void read_fields(const nlohmann::json& j, T& obj, std::index_sequence<Is...>) {
+	(..., read_field<Is>(j, obj));
+}
+
+} // namespace mnd::json_detail
+
 /* Macro to be exported. */
 #define ADD_JSON_TYPE_RESOLUTION(TYPE, N) \
 	template<> struct fmt::formatter<TYPE> { \
@@ -101,31 +126,12 @@
 		template<> struct tuple_size<TYPE> : integral_constant<size_t, N+1> {}; \
 	} \
 	/* De/serialization API. */ \
-	template<std::size_t I> \
-	void add_json_entry_aux_##TYPE(nlohmann::json& j, const TYPE& obj) { \
-		j[TYPE::get_name<I>()] = TYPE::get_helper<I>(obj); \
-	} \
-	template<std::size_t I> \
-	void get_json_entry_aux_##TYPE(const nlohmann::json& j, TYPE& obj) { \
-		if(j.contains(TYPE::get_name<I>())) { \
-			j.at(TYPE::get_name<I>()).get_to( TYPE::get_helper<I>(obj) ); \
-		} \
-	} \
-	template<std::size_t... Is> \
-	void add_json_entry_##TYPE(nlohmann::json& j, const TYPE& obj, std::index_sequence<Is...>) { \
-		(..., add_json_entry_aux_##TYPE<Is>(j, obj) ); \
-	} \
-	template<std::size_t... Is> \
-	void get_json_entry_##TYPE(const nlohmann::json& j, TYPE& obj, std::index_sequence<Is...>) { \
-		(..., get_json_entry_aux_##TYPE<Is>(j, obj) ); \
-	} \
-	\
 	namespace nlohmann { \
 		inline void to_json(json& j, const TYPE& obj) { \
-			add_json_entry_##TYPE(j, obj, std::make_index_sequence<N+1>{}); \
+			::mnd::json_detail::write_fields(j, obj, std::make_index_sequence<N+1>{}); \
 		} \
 		inline void from_json(const json& j, TYPE& obj) { \
-			get_json_entry_##TYPE(j, obj, std::make_index_sequence<N+1>{}); \
+			::mnd::json_detail::read_fields(j, obj, std::make_index_sequence<N+1>{}); \
 		} \
 	} \
 	ADD_JSON_TYPE_RESOLUTION_N_(TYPE, N) \

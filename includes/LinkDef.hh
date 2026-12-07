@@ -9,6 +9,9 @@
 #pragma link C++ enum Orientation+;
 #pragma link C++ enum LengthSiUnit+;
 
+#pragma link C++ enum mnd::SamplingDistribution;
+#pragma link C++ class mnd::Observable+;
+
 #pragma link C++ class RNSciMap+;
 #pragma link C++ class RNSciMap::Measurement+;
 #pragma link C++ class RNTPCMap+;

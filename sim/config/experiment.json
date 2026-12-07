@@ -1,0 +1,19 @@
+{
+	"beam": "9C6+", // can be parsed trivially with mnd::phys::Nucleus API.
+	"energy": { // MeV/u at the mean beam x, before the target
+		"mean": 697.45,
+		"width": 0.8
+	},
+	"profile": { // If "sampling" key not specified, it is mnd::SamplingDistribution::Normal by default
+		"x": { // in mm
+			"mean": 3.8,
+			"width": 12.9
+		},
+		"y": { // in mm
+			"mean": 0.4,
+			"width": 4.9
+		}
+	}
+	/* We assume beam comes at angle (0,0), in reality it is focused so has an angle, but in
+	 * first order, assume it is 0. */
+}

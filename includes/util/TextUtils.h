@@ -117,6 +117,12 @@ void trim(std::string& ) noexcept;
  * If the closing bracket is not found. Returns std::string_view::npos. */
 size_t find_balanced_brace(std::string_view );
 
+constexpr const char* get_order_suffix(u32 index) noexcept {
+	return index == 0 ? "st"
+        : index == 1 ? "nd"
+        : index == 2 ? "rd"
+        : "th";
+}
 } // namespace mnd
 
 /* Small DSL to properly tokenize and parse SECTION(name) { ... } blocks

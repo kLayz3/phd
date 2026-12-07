@@ -3,6 +3,7 @@
 #include "TransportConfig.hh"
 #include "util/PrettyHisto.h"
 #include "util/MacroHelpers.h"
+#include <map>
 #include <optional>
 #include <tuple>
 #include "Eigen/Core"
@@ -17,6 +18,7 @@ struct HistConfig {
 	std::tuple<u32, double, bool> rho_style{132, 0.045, false};
 	double distance_cut = NAN;
 	bool do_scaling = false;
+	bool close_hit_merging = false;
 	std::vector<canvas::Extension> save;
 	std::vector<std::string> info;
 
@@ -43,19 +45,34 @@ struct Histos {
 	};
 	std::optional<ThetaHistograms> theta;
 
+	struct RhoHistograms {
+		TH1P generated, aperture, resolved, unmerged_selected, selected, unmerged_reco;
+		explicit RhoHistograms(const HistConfig&);
+	} rho;
+
 	Histos(const HistConfig& cfg, size_t track_count);
 };
 
+struct BeamReference {
+	phy::Nucleus ion;
+	double entrance_energy, mean_x, target_thickness;
+};
+
 struct Analysis {
-	Eigen::Matrix<double, 4, 8> fit;
-	
+	std::array<
+		Eigen::Matrix<double, 4, transport::N>,
+		1 << (transport::N / 2)
+	> fits; // QR decomp, just like in includes/util/FTrack.h
+
+	std::map<u32, Measurements> intrinsic;
 	Histos h;
 	const HistConfig& config;
-	double beta_gamma;
-	
-	Analysis(const transport::Config& geometry,
-		const HistConfig& cfg, const std::vector<Resonance>& channels, double nominal_beta_gamma);
+	BeamReference beam;
+	double beta_gamma, merge_distance;
 
-	void record(const ReactionEvent& event);
+	Analysis(const transport::Config&, const HistConfig&, const std::vector<Resonance>&,
+		const nlohmann::json& covariance, BeamReference);
+
+	void record(const ReactionEvent&);
 	void write();
 };

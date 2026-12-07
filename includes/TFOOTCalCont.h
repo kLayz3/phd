@@ -293,6 +293,13 @@ struct ExpertTarget {
 	inline double Width() const noexcept {
 		return 10.0 * thickness / mnd::assume::s2::target_density;
 	}
+	/* Edges are always measured relative to the box' outer-outer edge */
+	inline double DownstreamEdge() const noexcept {
+		return dz;
+	}
+	inline double UpstreamEdge() const noexcept {
+		return dz - Width();
+	}
 
 	virtual ~ExpertTarget() = default;
 	ClassDef(ExpertTarget, 1);

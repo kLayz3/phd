@@ -310,6 +310,9 @@ struct TH1P : public mnd::hist::TH1B {
 	template<typename F, typename... Ts>
 	TH1P(const char* label, mnd::col::RGBA col, std::array<F,3> bounds_x, Ts&&... args)
 		: TH1P(label, col, bounds_x[0], bounds_x[1], bounds_x[2], std::forward<Ts>(args)...) {}
+	template<typename U, typename F, typename... Ts>
+	TH1P(const char* label, mnd::col::RGBA col, U nbins, std::array<F,2> bounds_x, Ts&&... args)
+		: TH1P(label, col, nbins, bounds_x[0], bounds_x[1], std::forward<Ts>(args)...) {}
 
 	TH1P(const TH1P & );
 	TH1P& operator=(const TH1P & );
@@ -427,9 +430,9 @@ struct TH2P : public mnd::hist::TH1B {
 		const char* colon = strchr(label, ':');
 		const char* semicolon = strchr(label, ';');
 		if(!colon)
-			throw std::invalid_argument(Form("Label input to 'TH2P' must contain ':' delimiter! Received: \'%s\'", label));
+			throw std::invalid_argument(Form("Label input to 'TH2P' must contain ':' delimiter! Received: '%s'", label));
 		if(semicolon)
-			throw std::invalid_argument(Form("Label input to 'TH2P' must not contain ';' semicolon delimiter! Received: \'%s\'", label));
+			throw std::invalid_argument(Form("Label input to 'TH2P' must not contain ';' semicolon delimiter! Received: '%s'", label));
 
 		std::string xlabel, ylabel, hname_extra, title_extra;
 		
@@ -439,7 +442,7 @@ struct TH2P : public mnd::hist::TH1B {
 			const char* bracket_close = strstr(bracket_open, "))");
 			if(bracket_close == nullptr)
 				throw std::invalid_argument(Form("Label input to 'TH2P' contains bracket open \"((\" "
-					"delimiter but not the closing one \"))\" after the opening bracket. Received: \'%s\'", label));
+					"delimiter but not the closing one \"))\" after the opening bracket. Received: '%s'", label));
 			if(std::distance(bracket_open, bracket_close) <= 2)
 				throw std::invalid_argument(Form("Label input to 'TH2P' has empty block inside \"((\" and \"))\" brackets? Received: \'%s\'", label));
 			hname_extra = std::string(bracket_open+2, bracket_close);
@@ -484,6 +487,18 @@ struct TH2P : public mnd::hist::TH1B {
 	template<typename N, typename L, typename H, typename F, typename... Ts>
 	TH2P(const char* label, N x_nbins, L x_lo, H x_hi, std::array<F,3> bounds_y, Ts&&... args)
 		: TH2P(label, x_nbins, x_lo, x_hi, bounds_y[0], bounds_y[1], bounds_y[2],
+			std::forward<Ts>(args)...) {}
+	template<typename U1, typename F1, typename F2, typename... Ts>
+	TH2P(const char* label, U1 nbins_x, std::array<F1,2> bounds_x, std::array<F2,3> bounds_y, Ts&&... args)
+		: TH2P(label, nbins_x, bounds_x[0], bounds_x[1], bounds_y[0], bounds_y[1], bounds_y[2],
+			std::forward<Ts>(args)...) {}
+	template<typename U1, typename F1, typename U2, typename F2, typename... Ts>
+	TH2P(const char* label, U1 nbins_x, std::array<F1,2> bounds_x, U2 nbins_y, std::array<F2,2> bounds_y, Ts&&... args)
+		: TH2P(label, nbins_x, bounds_x[0], bounds_x[1], nbins_y, bounds_y[0], bounds_y[1],
+			std::forward<Ts>(args)...) {}
+	template<typename F1, typename U2, typename F2, typename... Ts>
+	TH2P(const char* label, std::array<F1,3> bounds_x, U2 nbins_y, std::array<F2,2> bounds_y, Ts&&... args)
+		: TH2P(label, bounds_x[0], bounds_x[1], bounds_x[2], nbins_y, bounds_y[0], bounds_y[1],
 			std::forward<Ts>(args)...) {}
 
 

@@ -10,32 +10,36 @@ sim/build/reactions/reactions --which=1,2 --probability 0.3,0.7 --events 10000 -
 
 ## Prompt decays
 
-`--list` defaults to [reaction_list.json](reactions/reaction_list.json). The secondary
-beam starts just upstream of Be at the listed kinetic energy in MeV/u. The
-target file path is relative to the reaction list. Use `--energy-per-u` or
-`--setup` for an explicit override. The Be downstream face defines FOOT z = 0.
+`--list` defaults to [reaction_list.json](reactions/reaction_list.json). The list
+references the FOOT setup, the intrinsic resolution file, and the incident beam
+profile in [experiment.json](config/experiment.json). Use `--setup`, `--covariance`,
+or `--experiment` to override those paths. `--energy-per-u` overrides the mean
+energy at the centre of the transverse beam profile. The entrance generator
+samples the x/y spot and the energy spread at fixed x, then adds the x-dependent
+dispersion to the energy.
 
-Each incident particle is assigned at most one channel. Probabilities refer to
-incident particles and any remainder gives a beam particle that traverses the setup
-without the modeled decay. For a selected channel the production depth is uniform
-along z. Geant4 transports the beam to that depth. The excited mother inherits
-the beam direction and **total kinetic energy** there. Excitations are sampled in
-keV from a Breit–Wigner within five widths of the nominal value and above the
-daughter mass threshold. A zero width selects the nominal energy. Decay is
-prompt, isotropic two-body or direct unweighted many-body phase space.
+Each incident particle is assigned at most one reaction channel. Geant4
+transports it to a uniformly sampled depth in the Be slab, which spans the
+transverse world. The excited mother inherits the projectile's local velocity.
+Excitations are sampled in keV from a Breit–Wigner within five widths of the
+nominal value and above threshold. Prompt decay uses unweighted phase space.
 The two-proton model omits intermediate resonances and final-state interactions.
 
-The serial simulation transports daughters in Be and in the same material stacks
-as `foot_transport`. Each silicon midplane supplies one unsmeared strip-axis
-projection. A daughter needs all eight projections for its Eigen straight-line fit.
-The event vertex and proton-emission ρ use the same geometry and mass-weighted
-angular routines as `quick/hit/physics.cc`. Tracks are associated by simulated
-daughter identity. Scintillator gates, charge response and combinatorial track
-scores require detector-response models.
+Silicon midplane crossings are smeared with the intrinsic resolutions, and the
+fit uses three or four complete X/Y pairs. The downstream target face is z = 0
+in the fit. With `--scaling`, reconstructed ρ uses the same depth and dispersion
+estimate as `quick/hit/physics.cc`, referenced to the simulation's nominal beam
+energy. Track association uses the simulated daughter identities.
 
-Use `--save=root` to write the FOOT canvases individually under
-`autosave/simulated/reactions/root`. Use `--info` for additional output directory
-components.
+`--close-hit-merging` removes individually unresolved measurements when daughter
+crossings are less than three effective strip pitches apart in the measured
+coordinate. Both branches use the same generated events and smeared hits.
+The `Acceptance` canvas shows survival versus generated ρ, and
+`MergingComparison` overlays the selected reconstructed spectra when merging is
+enabled.
+
+Use `--save=root` to write the canvases under
+`autosave/simulated/reactions/root`. Use `--info` to add directory components.
 
 ## Scattering-only transport
 

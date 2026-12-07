@@ -1,7 +1,7 @@
 {
-	"secondary": "9C6+", // parsable by mnd::phy::Nucleus
-	"energy": 697.30, // MeV/u
+	"experiment_file": "../config/experiment.json",
 	"target_file": "../../params/foot_setup.json",
+	"covariance_file": "../../params/foot_cov.json",
 	
 	/* Target thickness in g/cm^2 is found in the target_file as box.target
 	 * Parsable trivially using the ExpertTarget type (struct).
