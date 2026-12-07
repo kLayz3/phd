@@ -32,7 +32,7 @@ double length_scale(const nlohmann::json& unit_json) {
 Measurements intrinsic_resolution(
 	const nlohmann::json& doc,
 	const transport::Config& geometry,
-	unsigned charge
+	u32 charge
 ) {
 	Measurements sigma {};
 	const auto blocks = doc.find("covariance");
@@ -75,13 +75,21 @@ Measurements intrinsic_resolution(
 	return sigma;
 }
 
-unsigned complete_pairs(const Measurements& hits) {
-	unsigned mask = 0;
+u32 complete_pairs(const Measurements& hits) {
+	u32 mask = 0;
 	for(size_t pair = 0; pair < n_pairs; ++pair) {
 		if(mnd::isfinite(hits[2*pair], hits[2*pair + 1]))
 			mask |= 1U << pair;
 	}
 	return mask;
+}
+
+bool has_close_hits(const std::vector<Measurements>& hits, double distance) {
+	for(size_t plane = 0; plane < transport::N; ++plane)
+		for(size_t i = 0; i < hits.size(); ++i)
+			for(size_t j = i + 1; j < hits.size(); ++j)
+				if(std::abs(hits[i][plane] - hits[j][plane]) < distance) return true;
+	return false;
 }
 
 size_t common_track_count(const std::vector<Resonance>& channels) {
@@ -103,7 +111,10 @@ void HistConfig::add_options(CLI::App& app) {
 	add_logged_flag(app, "--scaling", do_scaling,
 		"Rescale reconstructed ρ using the vertex-based βγ estimate from physics.cc.");
 	add_logged_flag(app, "--close-hit-merging", close_hit_merging,
-		"Treat hits within 3 strip pitches as unresolved. Keep an unmerged reference from the same events.");
+		"Veto an event if any two daughters have unresolved hits on any detector plane.");
+	add_logged_option(app, "--merge-distance", merge_distance,
+		"Minimum separation in effective strip pitches for two hits to be resolved.")
+		->check(CLI::Range(1.0, 10.0));
 	add_logged_option(app, "--q-binning", q_binning, "Binning of the FOOT tracks' charge values.")
 		->delimiter(',');
 	add_logged_option(app, "--total-q-binning", all_q_binning,
@@ -129,10 +140,8 @@ Histos::ThetaHistograms::ThetaHistograms(const HistConfig& cfg)
 
 Histos::RhoHistograms::RhoHistograms(const HistConfig& cfg) :
 	generated{"((rho_generated)) Generated #rho [mrad]@Generated decays", kBlack, cfg.rho_binning},
-	aperture{"((rho_aperture)) Generated #rho [mrad]@Three complete pairs per daughter", kBlue+1, cfg.rho_binning},
-	resolved{"((rho_resolved)) Generated #rho [mrad]@Three complete pairs after merging", kOrange+7, cfg.rho_binning},
-	unmerged_selected{"((rho_unmerged_selected)) Generated #rho [mrad]@Selected without merging", kGreen+3, cfg.rho_binning},
-	selected{"((rho_selected)) Generated #rho [mrad]@Selected with configured detector model", kRed+1, cfg.rho_binning},
+	transported{"((rho_transported)) Generated #rho [mrad]@Three complete pairs per daughter after transport", kBlue+1, cfg.rho_binning},
+	resolved{"((rho_resolved)) Generated #rho [mrad]@After the merge veto", kRed+1, cfg.rho_binning},
 	unmerged_reco{"((rho_unmerged_reco)) Reconstructed #rho [mrad]@Selected without merging", kGreen+3, cfg.rho_binning} {}
 
 Histos::Histos(const HistConfig& cfg, size_t track_count) :
@@ -169,16 +178,19 @@ Histos::Histos(const HistConfig& cfg, size_t track_count) :
 	if(std::isfinite(cfg.distance_cut) && track_count) h1_track_mult.AppendToTitle(" 0 means event not viable.");
 }
 
-Analysis::Analysis(const transport::Config& geometry,
-	const HistConfig& cfg, const std::vector<Resonance>& channels, const nlohmann::json& covariance,
-	BeamReference reference)
-	: h(cfg, std::isfinite(cfg.distance_cut) ? common_track_count(channels) : 0),
+Analysis::Analysis(
+	const transport::Config& geometry,
+	const HistConfig& cfg,
+	const std::vector<Resonance>& channels,
+	const nlohmann::json& covariance,
+	BeamReference reference
+) : h(cfg, std::isfinite(cfg.distance_cut) ? common_track_count(channels) : 0),
 	config(cfg),
 	beam(reference),
 	beta_gamma(phy::BetaGamma(beam.ion,
 		phy::EKin_t{beam.entrance_energy - mnd::assume::s2::loss_in_target/2})
 	),
-	merge_distance(3 * geometry.effective_pitch_mm)
+	merge_distance(cfg.merge_distance * geometry.effective_pitch_mm)
 {
 	if(!mnd::is_positive(beta_gamma) || (cfg.do_scaling && beam.entrance_energy <= mnd::assume::s2::loss_in_target))
 		ERROR("Invalid reference beam energy for the target correction.");
@@ -217,7 +229,7 @@ Analysis::Analysis(const transport::Config& geometry,
 	}
 
 	// Zero unused rows so all three- and four-pair fits have the same cache shape.
-	for(unsigned mask = 0; mask < fits.size(); ++mask) {
+	for(u32 mask = 0; mask < fits.size(); ++mask) {
 		if(std::bitset<n_pairs>(mask).count() < n_pairs - 1) continue;
 		auto subset = design;
 		for(size_t i = 0; i < transport::N; ++i)
@@ -301,26 +313,19 @@ void Analysis::record(const ReactionEvent& e) {
 		return result;
 	};
 
-	auto selected = reconstruct(hits);
-	const auto daughters = e.channel->daughters.size();
-	if(selected.lines.size() == daughters) h.rho.aperture.Fill(truth_rho);
-	if(std::isfinite(selected.rho)) {
-		h.rho.unmerged_selected.Fill(truth_rho);
-		h.rho.unmerged_reco.Fill(selected.rho);
-	}
+	const auto selected = reconstruct(hits);
+	const bool transported = selected.lines.size() == e.channel->daughters.size();
+	if(transported) h.rho.transported.Fill(truth_rho);
+	if(std::isfinite(selected.rho)) h.rho.unmerged_reco.Fill(selected.rho);
+
 	if(config.close_hit_merging) {
-		// A merged cluster supplies no individually attributable hit for either daughter.
-		bool merged = false;
-		for(size_t plane = 0; plane < transport::N; ++plane)
-			for(size_t i = 0; i < hits.size(); ++i)
-				for(size_t j = i + 1; j < hits.size(); ++j)
-					if(std::abs(e.measurements[i][plane] - e.measurements[j][plane]) < merge_distance) {
-						hits[i][plane] = hits[j][plane] = NAN;
-						merged = true;
-					}
-		if(merged) selected = reconstruct(hits);
+		// Test the transported crossings before readout smearing and veto any ambiguous daughter.
+		if(has_close_hits(e.measurements, merge_distance)) {
+			h.h1_track_mult.Fill(0);
+			return;
+		}
+		if(transported) h.rho.resolved.Fill(truth_rho);
 	}
-	if(selected.lines.size() == daughters) h.rho.resolved.Fill(truth_rho);
 
 	const auto track_count = selected.lines.size();
 	for(auto i : selected.indices)
@@ -328,7 +333,6 @@ void Analysis::record(const ReactionEvent& e) {
 	h.h1_track_mult.Fill(std::isfinite(config.distance_cut) && !std::isfinite(selected.rho) ? 0 : track_count);
 	if(!std::isfinite(selected.rho)) return;
 
-	h.rho.selected.Fill(truth_rho);
 	h.h1_angle_ex.Fill(selected.rho);
 	h.h2_vertex_z.Fill(selected.vertex.z, selected.rho);
 	h.h2_vertex_x.Fill(selected.vertex.x, selected.rho);
@@ -409,12 +413,9 @@ void Analysis::write() {
 			legend->AddEntry(&count.h, label, "l");
 		};
 		draw(h.rho.generated, kBlack, "Generated", "HIST");
-		draw(h.rho.aperture, kBlue+1, "Inside aperture", "HIST SAME");
-		draw(h.rho.unmerged_selected, kGreen+3, "Selected without merging", "HIST SAME");
-		if(config.close_hit_merging) {
-			draw(h.rho.resolved, kOrange+7, "Resolved after merging", "HIST SAME");
-			draw(h.rho.selected, kRed+1, "Selected with merging", "HIST SAME");
-		}
+		draw(h.rho.transported, kBlue+1, "After transport", "HIST SAME");
+		if(config.close_hit_merging)
+			draw(h.rho.resolved, kRed+1, "After merge veto", "HIST SAME");
 		legend->Draw();
 	};
 
@@ -423,10 +424,8 @@ void Analysis::write() {
 	acceptance.cd(1);
 	draw_counts();
 	acceptance.cd(2);
-	TH1P aperture_eff{"((aperture_eff)) Generated #rho [mrad]", kBlue+1, config.rho_binning};
-	TH1P unmerged_eff{"((unmerged_eff)) Generated #rho [mrad]", kGreen+3, config.rho_binning};
-	TH1P resolved_eff{"((resolved_eff)) Generated #rho [mrad]", kOrange+7, config.rho_binning};
-	TH1P selected_eff{"((selected_eff)) Generated #rho [mrad]", kRed+1, config.rho_binning};
+	TH1P transported_eff{"((transported_eff)) Generated #rho [mrad]", kBlue+1, config.rho_binning};
+	TH1P resolved_eff{"((resolved_eff)) Generated #rho [mrad]", kRed+1, config.rho_binning};
 	auto draw_efficiency = [&](TH1P& efficiency, const TH1P& passed, const char* option) {
 		efficiency->Divide(&passed.h, &h.rho.generated.h, 1., 1., "B");
 		efficiency->SetLineColor(passed->GetLineColor());
@@ -434,15 +433,12 @@ void Analysis::write() {
 		efficiency->SetStats(false);
 		efficiency.Draw(option);
 	};
-	aperture_eff->SetMaximum(1.05);
-	aperture_eff->SetMinimum(0.);
-	aperture_eff->GetYaxis()->SetTitle("Survival fraction");
-	draw_efficiency(aperture_eff, h.rho.aperture, "E1");
-	draw_efficiency(unmerged_eff, h.rho.unmerged_selected, "E1 SAME");
-	if(config.close_hit_merging) {
+	transported_eff->SetMaximum(1.05);
+	transported_eff->SetMinimum(0.);
+	transported_eff->GetYaxis()->SetTitle("Survival fraction");
+	draw_efficiency(transported_eff, h.rho.transported, "E1");
+	if(config.close_hit_merging)
 		draw_efficiency(resolved_eff, h.rho.resolved, "E1 SAME");
-		draw_efficiency(selected_eff, h.rho.selected, "E1 SAME");
-	}
 
 	TH1P merged_reco{"((rho_merged_reco)) Reconstructed #rho [mrad]", kRed+1, config.rho_binning};
 	if(config.close_hit_merging) merged_reco->Add(&h.h1_angle_ex.h);
@@ -458,10 +454,10 @@ void Analysis::write() {
 		auto* legend = new TLegend(0.58, 0.74, 0.89, 0.89);
 		legend->SetBit(kCanDelete);
 		h.rho.unmerged_reco.Draw("HIST");
-		legend->AddEntry(&h.rho.unmerged_reco.h, "Without merging", "l");
+		legend->AddEntry(&h.rho.unmerged_reco.h, "Before merge veto", "l");
 		if(config.close_hit_merging) {
 			merged_reco.Draw("HIST SAME");
-			legend->AddEntry(&merged_reco.h, "With merging", "l");
+			legend->AddEntry(&merged_reco.h, "After merge veto", "l");
 		}
 		legend->Draw();
 	};
@@ -480,9 +476,10 @@ void Analysis::write() {
 	rho_canvas.cd(2);
 	draw_reco();
 
-	fmt::println("FOOT acceptance counts  generated {:.0f}, aperture {:.0f}, resolved {:.0f}, selected without merging {:.0f}, selected {:.0f}",
-		h.rho.generated->GetEntries(), h.rho.aperture->GetEntries(), h.rho.resolved->GetEntries(),
-		h.rho.unmerged_selected->GetEntries(), h.rho.selected->GetEntries());
+	fmt::println("FOOT acceptance counts  generated {:.0f}, after transport {:.0f}",
+		h.rho.generated->GetEntries(), h.rho.transported->GetEntries());
+	if(config.close_hit_merging)
+		fmt::println("FOOT acceptance counts  after merge veto {:.0f}", h.rho.resolved->GetEntries());
 
 	canvas::save_all<canvas::Exe>(config.save, mnd::to_views(config.info), { "simulated"sv } );
 	// The histograms own the axis mappings. ROOT's global list only needs them while drawing.

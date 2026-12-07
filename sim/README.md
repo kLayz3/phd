@@ -31,12 +31,15 @@ in the fit. With `--scaling`, reconstructed ρ uses the same depth and dispersio
 estimate as `quick/hit/physics.cc`, referenced to the simulation's nominal beam
 energy. Track association uses the simulated daughter identities.
 
-`--close-hit-merging` removes individually unresolved measurements when daughter
-crossings are less than three effective strip pitches apart in the measured
-coordinate. Both branches use the same generated events and smeared hits.
-The `Acceptance` canvas shows survival versus generated ρ, and
-`MergingComparison` overlays the selected reconstructed spectra when merging is
-enabled.
+`--close-hit-merging` vetoes an event if any two unsmeared daughter crossings on a
+plane are closer than `--merge-distance` effective strip pitches in the measured
+coordinate. The default distance is three pitches.
+
+The `Acceptance` canvas bins all decays by generated ρ, then shows the subsets
+with at least three complete X/Y pairs per daughter after transport and after
+the merge veto. Both survival curves use all generated decays as the denominator.
+`MergingComparison` shows reconstructed ρ with the vertex selection applied
+before and after the veto, using the same events and smeared hits.
 
 Use `--save=root` to write the canvases under
 `autosave/simulated/reactions/root`. Use `--info` to add directory components.

@@ -19,6 +19,7 @@ struct HistConfig {
 	double distance_cut = NAN;
 	bool do_scaling = false;
 	bool close_hit_merging = false;
+	double merge_distance = 3.0;
 	std::vector<canvas::Extension> save;
 	std::vector<std::string> info;
 
@@ -46,7 +47,7 @@ struct Histos {
 	std::optional<ThetaHistograms> theta;
 
 	struct RhoHistograms {
-		TH1P generated, aperture, resolved, unmerged_selected, selected, unmerged_reco;
+		TH1P generated, transported, resolved, unmerged_reco;
 		explicit RhoHistograms(const HistConfig&);
 	} rho;
 
@@ -70,8 +71,13 @@ struct Analysis {
 	BeamReference beam;
 	double beta_gamma, merge_distance;
 
-	Analysis(const transport::Config&, const HistConfig&, const std::vector<Resonance>&,
-		const nlohmann::json& covariance, BeamReference);
+	Analysis(
+		const transport::Config& ,
+		const HistConfig& ,
+		const std::vector<Resonance>& ,
+		const nlohmann::json& , // covariance
+		BeamReference
+	);
 
 	void record(const ReactionEvent&);
 	void write();
