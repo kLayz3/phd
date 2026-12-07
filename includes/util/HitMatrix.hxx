@@ -40,11 +40,19 @@ struct Data {
 	using xy_type = Eigen::Vector2d;
 	// Keep it general, since maybe in the future we move to long double
 	using xy_underlying_type = xy_type::Scalar; // double
-	
+
+	static constexpr size_t X_TAG = 0;
+	static constexpr size_t Y_TAG = 1;
+	// The cache is indexed as (x,y): a row shares x and a column shares y.
+
 	enum State : u32 {
-		UNEVALUATED, // ditto
-		READY,       // if the current entry is fully evaluated
-		POISONED     // if the current entry got plucked into a well defined track.
+		UNEVALUATED      = 0,
+		READY            = 1U << 0,
+		POISONED_X_ONCE  = 1U << 1,
+		POISONED_X_TWICE = 1U << 2,
+		POISONED_Y_ONCE  = 1U << 3,
+		POISONED_Y_TWICE = 1U << 4,
+		POISONED = POISONED_X_ONCE | POISONED_X_TWICE | POISONED_Y_ONCE | POISONED_Y_TWICE,
 	};
 
 	xy_type pos; // 16B
@@ -52,13 +60,37 @@ struct Data {
 	State state; //  4B
 
 	inline void reset() noexcept { state = UNEVALUATED; }
-	inline bool has_value() const noexcept { return state != UNEVALUATED; }
-	inline bool is_poisoned() const noexcept { return state == POISONED; }
-		
+	inline bool has_value() const noexcept { return static_cast<bool>(state & READY); }
+	inline bool is_poisoned() const noexcept {
+		return static_cast<bool>(state & POISONED);
+	}
+
+	/* If either the x- or the y- direction got poisoned twice, then it is 2.
+	 * Else if any of the entries are poisoned, it is 1. Else 0. */
+	inline u32 poison_level() const noexcept {
+		if(state & (POISONED_X_TWICE | POISONED_Y_TWICE)) return 2;
+		return is_poisoned() ? 1 : 0;
+	}
+
+	/* Add a poison level to the entry. Namely, the caller must specify if the poisoning comes
+	 * along a column, or along a row */
+	template<size_t > void do_poison() noexcept = delete;
+
 	inline xy_underlying_type X() const noexcept { return pos(0); }
 	inline xy_underlying_type Y() const noexcept { return pos(1); }
 };
 static_assert(std::is_aggregate_v<Data> && sizeof(Data) == 32);
+
+template<>
+inline void Data::do_poison<Data::X_TAG>() noexcept {
+	const State flag = (state & POISONED_X_ONCE) ? POISONED_X_TWICE : POISONED_X_ONCE;
+	state = static_cast<State>(state | flag);
+}
+template<>
+inline void Data::do_poison<Data::Y_TAG>() noexcept {
+	const State flag = (state & POISONED_Y_ONCE) ? POISONED_Y_TWICE : POISONED_Y_ONCE;
+	state = static_cast<State>(state | flag);
+}
 
 struct Cached {
 	template<typename> friend struct ::HitMatrix;
@@ -163,20 +195,20 @@ public:
 	using ActiveIndex = uint32_t;
 	struct RawHitPairRef { hit_type const *x, *y; };
 
-	static constexpr size_t X = 0;
-	static constexpr size_t Y = 1;
+	static constexpr auto X = Entry::X_TAG;
+	static constexpr auto Y = Entry::Y_TAG;
 	
 	HitMatrix() = default;
 	HitMatrix(FOOTPair const& rhs): p(&rhs) {}
 
 	/* Evaluate c(i,j) element. */
 	Entry const& operator()(ActiveIndex i, ActiveIndex j) const noexcept {
-#if defined(MND_HITMATRIX_DO_BOUNDS_CHECK)
+	#if defined(MND_HITMATRIX_DO_BOUNDS_CHECK)
 		if(i >= static_cast<ActiveIndex>(GetN<X>()))
 			ERROR("HitMatrix::operator(i,j): Requested x-index {} out of bounds ({})", static_cast<u32>(i), GetN<X>());
 		if(j >= static_cast<ActiveIndex>(GetN<Y>()))
 			ERROR("HitMatrix::operator(i,j): Requested y-index {} out of bounds ({})", static_cast<u32>(j), GetN<Y>());
-#endif
+	#endif
 
 		auto& slot = cache(i,j);
 		if(! slot.has_value() ) {
@@ -185,7 +217,7 @@ public:
 			slot = Entry {
 				{ hx.m, hy.m },
 				{ hx.Q.q, hy.Q.q },
-				Entry::READY
+				static_cast<Entry::State>(slot.state | Entry::READY)
 			};
 		}
 		return slot;
@@ -209,36 +241,44 @@ public:
 	}
 
 	bool is_poisoned(ActiveIndex i, ActiveIndex j) const noexcept {
-#if defined(MND_HITMATRIX_DO_BOUNDS_CHECK)
+	#if defined(MND_HITMATRIX_DO_BOUNDS_CHECK)
 		if(i >= static_cast<ActiveIndex>(GetN<X>()) or j > static_cast<ActiveIndex>(GetN<Y>())) {
 			ERROR("HitMatrix::is_poisoned(): Requested {}-index {}/{} out of bounds ({}/{})",
 				"X/Y", i, j, GetN<X>(), GetN<Y>() );
 		}
-#endif
+	#endif
 		return cache(i,j).is_poisoned();
 	}
+	u32 poison_level(ActiveIndex i, ActiveIndex j) const noexcept {
+	#if defined(MND_HITMATRIX_DO_BOUNDS_CHECK)
+		if(i >= static_cast<ActiveIndex>(GetN<X>()) or j > static_cast<ActiveIndex>(GetN<Y>())) {
+			ERROR("HitMatrix::poison_level(): Requested {}-index {}/{} out of bounds ({}/{})",
+				"X/Y", i, j, GetN<X>(), GetN<Y>() );
+		}
+	#endif
+		return cache(i,j).poison_level();
+	}
 
-	/* Flag the entire row `i` and column `j` as 'poisoned'. It won't get removed from the index redirection table, but will
-	 * rather just carry the byteflag. */
+	/* Flag the entire row `i` and column `j` as 'poisoned'.
+	 * It won't get removed from the index redirection table, but will rather just carry the appropriate bitflags. */
 	void poison(ActiveIndex i, ActiveIndex j) noexcept {
 		const size_t nx = GetN<X>();
 		const size_t ny = GetN<Y>();
 
-#if defined(MND_HITMATRIX_DO_BOUNDS_CHECK)
+	#if defined(MND_HITMATRIX_DO_BOUNDS_CHECK)
 		if(i >= static_cast<ActiveIndex>(nx) or j >= static_cast<ActiveIndex>(ny)) {
 			ERROR("HitMatrix::poison(): Requested {}-index {}/{} out of bounds ({}/{})",
 				"X/Y", i, j, nx, ny);
 		}
-#endif
+	#endif
+
 		auto col = cache.cache.col(j); // Eigen::ColXpr
 		for(size_t i_ = 0; i_ < nx; ++i_)
-			col(i_).state = Entry::POISONED;
+			col(i_).do_poison<Y>();
 
-		auto row = cache.cache.row(i); // Eigen::ColXpr
+		auto row = cache.cache.row(i); // Eigen::RowXpr
 		for(size_t j_ = 0; j_< ny; ++j_)
-			row(j_).state = Entry::POISONED;
-
-		// Exact (i,j) entry addressed twice, but its fine.	
+			row(j_).do_poison<X>();
 	}
 	
 	/* Eager function, force the computation of the entire matrix. */
@@ -250,14 +290,15 @@ public:
 		for(size_t j=0; j<ny; ++j) {
 			const hit_type& hy = p->y[j];
 			for(size_t i=0; i<nx; ++i) {
-				if(cache(i,j).has_value()) continue;
+				auto& slot = cache(i,j);
+				if(slot.has_value()) continue;
 				
 				const hit_type& hx = p->x[i];
 
-				cache(i,j) = Entry {
+				slot = Entry {
 					{ hx.m, hy.m },
 					{ hx.Q.q, hy.Q.q },
-					Entry::READY
+					static_cast<Entry::State>(slot.state | Entry::READY)
 				};
 			}
 		}
@@ -278,12 +319,12 @@ public:
 	/* Extract a pointer pair to the requested underlying raw hit.
 	 * Does not evaluate and cache the element. Returns always valid pointers for the lifetime. */
 	RawHitPairRef GetRaw(ActiveIndex i, ActiveIndex j) const noexcept {
-#if defined(MND_HITMATRIX_DO_BOUNDS_CHECK)
+	#if defined(MND_HITMATRIX_DO_BOUNDS_CHECK)
 		if(i >= static_cast<ActiveIndex>(GetN<X>()))
 			ERROR("HitMatrix::GetRaw(i,j): Requested x-index {} out of bounds ({})", static_cast<u32>(i), GetN<X>());
 		if(j >= static_cast<ActiveIndex>(GetN<Y>()))
 			ERROR("HitMatrix::GetRaw(i,j): Requested y-index {} out of bounds ({})", static_cast<u32>(j), GetN<Y>());
-#endif
+	#endif
 		return { &p->x[i], &p->y[j] };
 	}
 	

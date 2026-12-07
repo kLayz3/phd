@@ -135,11 +135,13 @@ struct TFOOTHitProc : TProcessor <
 		const std::array<double,3>& = {NAN, NAN, NAN}, // cost coefficients: {Cr, Cq, Ct}
 		bool = false,                                  // requires_valid_upstream_track
 		SkipLayers = SkipLayers{0},                    // start the tracking from layer N,
+		bool = false,                                  // share first layer; mitigate 'track merging'
 		Verbosity = Verbosity::SILENT);
 	TFOOTHitProc() = default;
 	
 	static bool requires_valid_upstream_track;
 	static SkipLayers nskip;
+	static bool share_first_layer;
 	static Verbosity v;
 
 	using PredictionQ = FLayerInfo::PredictionQ;

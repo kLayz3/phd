@@ -45,6 +45,7 @@ int main(int argc, char* argv[]) {
 	double kalman_cost_cq = TrackCost::DEFAULT_COST_Q;
 	double kalman_cost_ct = TrackCost::DEFAULT_COST_T;
 	bool skip_first = false;
+	bool share_first = false;
 
 	std::string frsSetupFile, footSetupFile;
 	std::string footQcov = PROG_PATH "/params/foot_cov.json";
@@ -95,6 +96,8 @@ int main(int argc, char* argv[]) {
 	
 	add_logged_flag(app, "-s,--skip-first", skip_first, "Skip the first layer of FOOT's. The reason is that smaller angles can be better "
 		"distinguished if the telescope is farther away.");
+	add_logged_flag(app, "--share-first-layer", share_first, "During the final Kalman sorting (after filter is finished), allow for "
+		"the first layer's hits to be shared between TWO independent tracks. This is to mitigate the so-called 'track merging'.");
 
 	CLI11_PARSE(app, argc, argv);
 
@@ -140,6 +143,7 @@ int main(int argc, char* argv[]) {
 			std::array{ kalman_cost_cr, kalman_cost_cq, kalman_cost_ct },
 			must_have_upstream_track,
 			skip_first? SkipLayers{1}: SkipLayers{0},
+			share_first,
 			v)
 	#ifdef MND_FULL_DEBUG_ENABLED
 		.MakePool<1>( 512 );

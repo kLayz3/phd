@@ -98,6 +98,7 @@ double& max_cost_final_track = TrackCost::max_cost_final_track;
 
 bool       TFOOTHitProc::requires_valid_upstream_track;
 SkipLayers TFOOTHitProc::nskip;
+bool       TFOOTHitProc::share_first_layer;
 Verbosity  TFOOTHitProc::v;
 
 
@@ -290,6 +291,7 @@ TFOOTHitProc::TFOOTHitProc (
 	const std::array<double, 3>& cost,
 	bool req_,
 	SkipLayers nskip_,
+	bool share_first_layer_,
 	Verbosity v_
 ) : TFOOTHitProc::Base (
 		out,
@@ -298,6 +300,7 @@ TFOOTHitProc::TFOOTHitProc (
 {
 	TFOOTHitProc::requires_valid_upstream_track = req_;
 	TFOOTHitProc::nskip = nskip_;
+	TFOOTHitProc::share_first_layer = share_first_layer_;
 	TFOOTHitProc::v = v_;
 	TrackCost::max_cost = max_cost_;
 	TrackCost::max_cost_final_track = max_cost_final_track_;
@@ -525,8 +528,9 @@ double TFOOTHitProc::kt(FTrackOnline& tau, const FHitMatrix::Entry& candidate, u
 	return Ct * target_point.Distance2(upstream_hit_loc);
 }
 
-/* Once identified a valid track, remove the corresponding col/row from the
- * individual hit matrices. */
+/* Once identified a valid track, poison the corresponding col/row from the
+ * individual hit matrices. This means flag them so that further identications cannot 
+ * use the same hits for their tracks. */
 void TFOOTHitProc::PoisonEntriesFromHMs(const DAG::DAGPath& path) noexcept {
 	static_assert(DAG::depth == std::tuple_size_v<decltype(path.node)>, "Paranoia V3");
 	mnd::static_for<0, DAG::depth>([this, &path](auto i_) {
@@ -683,10 +687,15 @@ void TFOOTHitProc::AnalyseDAG() noexcept {
 			const DAG::Index& index = path.node[i];
 			if(!index) continue; // is fine.
 			
-			FHitMatrix& hm = this->hm[i];
-			if( hm.is_poisoned(index[0] , index[1]) ) {
-				/* In this case, a better candidate yoinked this element. Nothing I can do. 🤷 */
+			const FHitMatrix& hm = this->hm[i];
+			
+			const bool blocked = (i == 0) && share_first_layer
+				? hm.poison_level(index[0], index[1]) >= 2
+				: hm.is_poisoned(index[0], index[1]);
+
+			if(blocked) { // In this case, a better candidate yoinked this element. Nothing I can do. 🤷
 				is_valid = false;
+				break;
 			}
 		}
 		if(!is_valid) continue;
