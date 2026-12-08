@@ -125,7 +125,7 @@ elif (( do_exec )); then
 	echo -e "Replacing script with:\n$BI_YELLOW""$line" "$rest" $COLOR_OFF
 	echo -e "Bye!\n"
 	if(( !do_dry )); then
-		exec "${words[@]}" $rest
+		exec "${words[@]}" "${rest_args[@]}"
 	fi
 elif (( do_create )); then
 	[ -f $cmd_file ] && { echo "File: "$cmd_file" found, and will be rewritten."; ask_to_proceed; }

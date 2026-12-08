@@ -47,11 +47,11 @@
 		},
 		"7": {
 			"mother": "8C",
-			"daughters": ["4He", "p", "p", "p", "p"],
-			"excitation": 0, // keV; ground state,
+			"daughters": ["6Be", "p", "p"],
+			"excitation": 0, // keV; ground state
 			"width": 130,
 			"intermediate": {
-				"reaction": 4
+				"reaction": 3
 			}
 		}
 	}

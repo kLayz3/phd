@@ -23,7 +23,13 @@ transports it to a uniformly sampled depth in the Be slab, which spans the
 transverse world. The excited mother inherits the projectile's local velocity.
 Excitations are sampled in keV from a Breit–Wigner within five widths of the
 nominal value and above threshold. Prompt decay uses unweighted phase space.
-The two-proton model omits intermediate resonances and final-state interactions.
+A reaction can name one prompt intermediate with `"intermediate": { "reaction": 3 }`.
+Its `daughters` list gives the first-stage products, including the fragment that
+matches the referenced reaction's mother. Reaction `7` uses this to generate
+`8C → 6Be + p + p → 4He + 4p` via ground-state `6Be`. Select it with `--which 7`.
+The generator samples the intermediate mass within both stages' thresholds and
+uses it in both decays at the same vertex. Only the final daughters are transported.
+Each stage uses phase space without final-state interactions.
 
 Silicon midplane crossings are smeared with the intrinsic resolutions, and the
 fit uses three or four complete X/Y pairs. The downstream target face is z = 0

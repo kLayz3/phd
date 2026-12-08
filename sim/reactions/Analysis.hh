@@ -19,6 +19,7 @@ struct HistConfig {
 	double distance_cut = NAN;
 	bool do_scaling = false;
 	bool close_hit_merging = false;
+	bool log_y = false;
 	double merge_distance = 3.0;
 	std::vector<canvas::Extension> save;
 	std::vector<std::string> info;

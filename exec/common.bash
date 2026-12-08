@@ -1,68 +1,112 @@
-# Few hacks to basically split cmdline parsing in bash to multiple
-# various callbacks that get registered and then later invoked.
-# Check examples in the directory how to use. --k41y23
-
+# Register aliases, a callback, and its number of arguments.
 declare -A OPT_HANDLERS=()
-declare -A OPT_HAS_ARG=()
-
-SHORT_SPEC=""
-LONG_SPEC=()
+declare -A OPT_ARITY=()
 
 register_opt() {
-	[ $# -ne 4 ] && { echo "[[INTERNAL]] register_opt: "$@" ; passed $# != 4 arguments."; exit 67; }
-
-	local short="$1"
-	local long="$2"
-	local handler="$3"
-	local has_arg="$4" # either 0 or 1, if the option requires value or not.
-
-	OPT_HANDLERS["$short"]="$handler"
-	OPT_HANDLERS["$long"]="$handler"
-	OPT_HAS_ARG["$short"]="$has_arg"
-	OPT_HAS_ARG["$long"]="$has_arg"
-
-	if (( has_arg )); then
-		SHORT_SPEC+="${short}:"
-		LONG_SPEC+=("${long}:")
-	else
-		SHORT_SPEC+="${short}"
-		LONG_SPEC+=("${long}")
+	if (( $# != 4 )) ||
+		[[ ! $1 =~ ^[[:alpha:]]$ || ! $2 =~ ^[[:alpha:]][[:alnum:]_-]*$ ||
+			! $4 =~ ^(0|[1-9][0-9]*|dyn)$ ]]; then
+		printf '%s\n' 'register_opt expects SHORT LONG HANDLER and an argument count or dyn.' >&2
+		exit 67
 	fi
+
+	# A fixed count takes exactly that many arguments. dyn stops at the next
+	# option-shaped token or --. The callback receives the values as "$@".
+	local short="-$1" long="--$2" handler=$3 arity=$4
+	OPT_HANDLERS[$short]=$handler
+	OPT_HANDLERS[$long]=$handler
+	OPT_ARITY[$short]=$arity
+	OPT_ARITY[$long]=$arity
 }
 
-# NOTE: This requires GNU getopt.
 parse_opts() {
-	local parsed
-	parsed=$(getopt -o "$SHORT_SPEC" --long "$(IFS=,; echo "${LONG_SPEC[*]}")" -- "$@") || return 1
-	eval set -- "$parsed"
+	local arg opt handler arity need candidate match
+	local cluster=
+	local -a values
+	rest_args=()
+	rest=
 
-	while true; do
-		case "$1" in
-			--)
-				shift
-				break
-				;;
-			-*)
-				local opt="${1#-}"
-				opt="${opt#-}"
-				# Strip twice due to long option
-				local handler="${OPT_HANDLERS[$opt]}"
-				local has_arg="${OPT_HAS_ARG[$opt]}"
-				if (( has_arg )); then
-					"$handler" "$2"
-					shift 2
-				else
-					"$handler"
-					shift
+	while (( $# )) || [[ -n $cluster ]]; do
+		values=()
+		if [[ -z $cluster ]]; then
+			arg=$1
+			shift
+			case "$arg" in
+				--)
+					rest_args+=("$@")
+					break
+					;;
+				--*)
+					opt=${arg%%=*}
+					if [[ $arg == *=* ]]; then
+						values+=("${arg#*=}")
+					fi
+					;;
+				-?*)
+					cluster=${arg#-}
+					;;
+				*)
+					rest_args+=("$arg")
+					continue
+					;;
+			esac
+		fi
+		if [[ -n $cluster ]]; then
+			opt=-${cluster:0:1}
+			cluster=${cluster:1}
+		fi
+
+		handler=${OPT_HANDLERS[$opt]-}
+		# Keep GNU getopt's unique long-option abbreviations.
+		if [[ -z $handler && $opt == --?* ]]; then
+			match=
+			for candidate in "${!OPT_HANDLERS[@]}"; do
+				[[ $candidate == "$opt"* ]] || continue
+				if [[ -n $match ]]; then
+					printf "parse_opts: ambiguous option '%s'\n" "$opt" >&2
+					return 1
 				fi
-				;;
-			*)
-				break
-				;;
-		esac
+				match=$candidate
+			done
+			if [[ -n $match ]]; then
+				opt=$match
+				handler=${OPT_HANDLERS[$opt]}
+			fi
+		fi
+		if [[ -z $handler ]]; then
+			printf "parse_opts: unknown option '%s'\n" "$opt" >&2
+			return 1
+		fi
+		arity=${OPT_ARITY[$opt]}
+
+		if [[ $arity != 0 && -n $cluster ]]; then
+			values+=("$cluster")
+			cluster=
+		fi
+
+		if [[ $arity == dyn ]]; then
+			while (( $# )) && [[ $1 != -- && $1 != -[[:alpha:]]* && $1 != --[[:alpha:]]* ]]; do
+				values+=("$1")
+				shift
+			done
+		else
+			need=$(( arity - ${#values[@]} ))
+			if (( need < 0 )); then
+				printf "parse_opts: '%s' takes no arguments\n" "$opt" >&2
+				return 1
+			fi
+			if (( $# < need )); then
+				printf "parse_opts: '%s' requires %s argument(s)\n" "$opt" "$arity" >&2
+				return 1
+			fi
+			values+=("${@:1:need}")
+			shift "$need"
+		fi
+		"$handler" "${values[@]}" || return
 	done
-	
-	rest="$@"
+
+	# Keep the string for display and the array for forwarding arguments.
+	rest="${rest_args[*]}"
 }
 
 # This function will just return a 0 on `no`. Won't promptly exit.
@@ -78,5 +122,10 @@ ask_to_proceed () {
 	fi
 }
 
-num_re='^[0-9]+$'
+# welp
+die() {
+	printf '%s: %s\n' "${0##*/}" "$*" >&2
+	exit 2
+}
 
+num_re='^[0-9]+$'

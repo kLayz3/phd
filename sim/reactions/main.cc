@@ -24,6 +24,7 @@
 #include "Randomize.hh"
 #include "TRandom.h"
 #include "TROOT.h"
+#include <limits>
 #include <locale>
 #include <set>
 
@@ -41,6 +42,27 @@ phy::Nucleus parse_ion(const std::string& name) {
 	return n;
 }
 
+Resonance read_reaction(const nlohmann::json& spec, int id) {
+	Resonance r{id, parse_ion(spec.at("mother")), {}, spec.at("excitation").get<double>() * keV,
+		spec.at("width").get<double>() * keV, 0.};
+	if(!mnd::is_non_negative(r.excitation, r.width)) ERROR("Invalid resonance energy or width in {}", id);
+	unsigned a = 0, z = 0;
+	for(const auto& name: spec.at("daughters")) {
+		const auto ion = parse_ion(name);
+		a += ion.A;
+		z += ion.Z;
+		r.daughters.push_back(ion);
+	}
+	if(a != r.mother.A || z != r.mother.Z || r.daughters.size() < 2 || r.daughters.size() > 18)
+		ERROR("Invalid daughter list for {}", id);
+	std::stable_sort(r.daughters.begin(), r.daughters.end(), [](const auto& lhs, const auto& rhs) {
+		return lhs.A > rhs.A;
+	});
+	if(!std::all_of(r.daughters.begin() + 1, r.daughters.end(), [](const auto& n) { return n.A == 1 && n.Z == 1; }))
+		ERROR("Expected a fragment and emitted protons in {}", id);
+	return r;
+}
+
 std::vector<Resonance> channels(const nlohmann::json& list, const std::vector<int>& ids,
 	const std::vector<double>& probabilities) {
 	if(ids.size() != probabilities.size()) ERROR("Supply one probability for each reaction ID");
@@ -48,29 +70,36 @@ std::vector<Resonance> channels(const nlohmann::json& list, const std::vector<in
 	double total = 0;
 	std::vector<Resonance> result;
 	for(size_t i = 0; i < ids.size(); ++i) {
-		const auto key = std::to_string(ids[i]);
-		if(ids[i] <= 0 || !list.contains(key) || !seen.insert(ids[i]).second)
-			ERROR("Unknown or repeated reaction ID {}", ids[i]);
+		const int id = ids[i];
+		const auto key = std::to_string(id);
+		if(id <= 0 || !list.contains(key) || !seen.insert(id).second)
+			ERROR("Unknown or repeated reaction ID {}", id);
 		const double p = probabilities[i];
 		if(!mnd::is_non_negative(p) || (total += p) > 1.) ERROR("Invalid reaction probabilities (sum must be <= 1)");
 		const auto& spec = list.at(key);
-		Resonance r{ids[i], parse_ion(spec.at("mother")), {}, spec.at("excitation").get<double>() * keV,
-			spec.at("width").get<double>() * keV, total};
-		if(!mnd::is_non_negative(r.excitation, r.width)) ERROR("Invalid resonance energy or width in {}", key);
-		unsigned a = 0, z = 0;
-		for(const auto& name: spec.at("daughters")) {
-			const auto ion = parse_ion(name);
-			a += ion.A;
-			z += ion.Z;
-			r.daughters.push_back(ion);
+		auto r = read_reaction(spec, id);
+		r.cumulative_probability = total;
+		if(const auto intermediate = spec.find("intermediate"); intermediate != spec.end()) {
+			const auto& reference = intermediate->at("reaction");
+			if(!reference.is_number_integer() || reference < 1 || reference > std::numeric_limits<int>::max())
+				ERROR("Reaction {} needs a positive integer intermediate reaction ID", id);
+			const int next_id = reference.get<int>();
+			const auto next = list.find(std::to_string(next_id));
+			if(next_id == id || next == list.end())
+				ERROR("Reaction {} references invalid intermediate reaction {}", id, next_id);
+			if(next->contains("intermediate"))
+				ERROR("Reaction {} supports one intermediate decay, but reaction {} has its own", id, next_id);
+			auto stage = read_reaction(*next, next_id);
+			const auto& fragment = r.daughters.front();
+			if(stage.mother.A != fragment.A || stage.mother.Z != fragment.Z)
+				ERROR("Intermediate reaction {} must decay the fragment {} from reaction {}",
+					next_id, fragment.to_string(), id);
+			r.intermediate = Resonance::IntermediateDecay{
+				next_id, stage.mother, stage.daughters.size(), stage.excitation, stage.width
+			};
+			stage.daughters.insert(stage.daughters.end(), r.daughters.begin() + 1, r.daughters.end());
+			r.daughters = std::move(stage.daughters);
 		}
-		if(a != r.mother.A || z != r.mother.Z || r.daughters.size() < 2 || r.daughters.size() > 18)
-			ERROR("Invalid daughter list for {}", key);
-		std::stable_sort(r.daughters.begin(), r.daughters.end(), [](const auto& lhs, const auto& rhs) {
-			return lhs.A > rhs.A;
-		});
-		if(!std::all_of(r.daughters.begin()+1, r.daughters.end(), [](const auto& n) { return n.A == 1 && n.Z == 1; }))
-			ERROR("Expected a fragment and emitted protons in {}", key);
 		result.push_back(std::move(r));
 	}
 	return result;

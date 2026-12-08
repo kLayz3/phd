@@ -6,13 +6,23 @@
 #include "G4VDiscreteProcess.hh"
 #include "G4VUserTrackInformation.hh"
 #include <array>
+#include <optional>
 
 struct Resonance {
+	struct IntermediateDecay {
+		int id;
+		phy::Nucleus mother;
+		size_t daughter_count;
+		double excitation, width;
+	};
+
 	int id;
 	phy::Nucleus mother;
 	std::vector<phy::Nucleus> daughters;
 
 	double excitation, width, cumulative_probability;
+	// The intermediate's products occupy the first daughter_count slots in daughters.
+	std::optional<IntermediateDecay> intermediate {};
 };
 
 // Geant4 owns this tag once attached to a track and frees it with the track.

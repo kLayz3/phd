@@ -5,6 +5,7 @@
 #include "G4SystemOfUnits.hh"
 #include "Randomize.hh"
 #include "TGenPhaseSpace.h"
+#include <limits>
 #include <numeric>
 
 G4ParticleDefinition* particle(const phy::Nucleus& ion) {
@@ -35,6 +36,31 @@ double Decay::PostStepGetPhysicalInteractionLength(const G4Track& t, double, G4F
 	return std::max(0., dz / direction);
 }
 
+namespace {
+constexpr double width_window = 5.;
+
+double sample_excitation(int id, double excitation, double width, double threshold, double upper) {
+	if(width > 0) {
+		const double half = width / 2;
+		const double low = std::max(threshold, excitation - width_window * width);
+		const double high = std::min(upper, excitation + width_window * width);
+		if(low >= high) ERROR("Reaction {} has no open decay window", id);
+		const double a = atan((low - excitation) / half), b = atan((high - excitation) / half);
+		// Transform a uniform Geant4 draw into a Breit–Wigner sample inside the allowed window.
+		excitation += half * tan(a + (b - a) * G4UniformRand());
+	}
+	if(excitation <= threshold || excitation >= upper)
+		ERROR("Reaction {} has an excitation outside the allowed decay window", id);
+	return excitation;
+}
+
+void generate_decay(TGenPhaseSpace& decay, TLorentzVector& mother, size_t count, const double* masses, int id) {
+	if(!decay.SetDecay(mother, count, masses)) ERROR("Invalid decay {}", id);
+	// Generate uniform Lorentz-invariant phase space (Generate returns a normalized weight).
+	while(decay.Generate() < G4UniformRand()) {}
+}
+} // namespace
+
 G4VParticleChange* Decay::PostStepDoIt(const G4Track& t, const G4Step&) {
 	// Start the change record from the projectile's state at the end of the selected step.
 	aParticleChange.Initialize(t);
@@ -43,18 +69,21 @@ G4VParticleChange* Decay::PostStepDoIt(const G4Track& t, const G4Step&) {
 	const double ground = particle(channel.mother)->GetPDGMass();
 	std::vector<double> masses;
 	for(const auto& ion: channel.daughters) masses.push_back(particle(ion)->GetPDGMass());
-	const double threshold = std::accumulate(masses.begin(), masses.end(), 0.) - ground;
-	double ex = channel.excitation;
-	if(channel.width > 0) {
-		const double half = channel.width / 2;
-		const double low = std::max(threshold, ex - 5 * channel.width);
-		const double high = ex + 5 * channel.width;
-		if(low >= high) ERROR("Reaction {} has no open decay window", channel.id);
-		const double a = atan((low-ex)/half), b = atan((high-ex)/half);
-		// Transform a uniform Geant4 draw into a Breit–Wigner sample inside the allowed window.
-		ex += half * tan(a + (b-a)*G4UniformRand());
+	const auto& intermediate = channel.intermediate;
+	const size_t intermediate_count = intermediate ? intermediate->daughter_count : 0;
+	const auto prompt_start = masses.begin() + intermediate_count;
+	const double prompt_mass = std::accumulate(prompt_start, masses.end(), 0.);
+	const double intermediate_threshold = std::accumulate(masses.begin(), prompt_start, 0.);
+	double intermediate_ground = 0.;
+	double threshold = prompt_mass;
+	if(intermediate) {
+		intermediate_ground = particle(intermediate->mother)->GetPDGMass();
+		// Leave enough mass for the lowest allowed intermediate mass and all prompt daughters.
+		threshold += std::max(intermediate_threshold,
+			intermediate_ground + intermediate->excitation - width_window * intermediate->width);
 	}
-	if(ex <= threshold) ERROR("Reaction {} is below threshold", channel.id);
+	const double ex = sample_excitation(channel.id, channel.excitation, channel.width,
+		threshold - ground, std::numeric_limits<double>::infinity());
 	// Scale the projectile's current four-momentum by the rest-mass ratio to preserve its velocity.
 	const double mass = ground + ex;
 	const double mass_ratio = mass / t.GetDynamicParticle()->GetMass();
@@ -62,16 +91,30 @@ G4VParticleChange* Decay::PostStepDoIt(const G4Track& t, const G4Step&) {
 	const auto p = t.GetMomentum() * mass_ratio;
 	event.mother_beta_gamma = p.mag() / mass;
 	TLorentzVector mother(p.x(), p.y(), p.z(), energy);
-	TGenPhaseSpace decay;
-	if(!decay.SetDecay(mother, masses.size(), masses.data())) ERROR("Invalid decay {}", channel.id);
-	// Generate uniform Lorentz-invariant phase space (Generate returns a normalized weight).
-	while(decay.Generate() < G4UniformRand()) {}
+	TGenPhaseSpace decay, intermediate_decay;
+	if(intermediate) {
+		const double intermediate_ex = sample_excitation(intermediate->id, intermediate->excitation,
+			intermediate->width, intermediate_threshold - intermediate_ground,
+			mass - prompt_mass - intermediate_ground);
+		std::vector<double> first_masses{intermediate_ground + intermediate_ex};
+		first_masses.insert(first_masses.end(), prompt_start, masses.end());
+		generate_decay(decay, mother, first_masses.size(), first_masses.data(), channel.id);
+		TLorentzVector fragment = *decay.GetDecay(0);
+		generate_decay(intermediate_decay, fragment, intermediate_count, masses.data(), intermediate->id);
+	} else {
+		generate_decay(decay, mother, masses.size(), masses.data(), channel.id);
+	}
+	const auto daughter_momentum = [&](size_t i) -> const TLorentzVector& {
+		if(!intermediate) return *decay.GetDecay(i);
+		if(i < intermediate_count) return *intermediate_decay.GetDecay(i);
+		return *decay.GetDecay(i - intermediate_count + 1);
+	};
 	std::vector<mnd::geom::Line3D> truth;
 	truth.reserve(masses.size());
 	// Prepare the change record to receive one secondary track per daughter.
 	aParticleChange.SetNumberOfSecondaries(masses.size());
 	for(size_t i = 0; i < masses.size(); ++i) {
-		const auto& v = *decay.GetDecay(i);
+		const auto& v = daughter_momentum(i);
 		auto& line = truth.emplace_back();
 		line.p = {0., 0., 0.};
 		line.v = {v.Px(), v.Py(), v.Pz()};

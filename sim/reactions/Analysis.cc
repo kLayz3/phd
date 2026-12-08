@@ -108,6 +108,8 @@ void HistConfig::add_options(CLI::App& app) {
 		->delimiter(',');
 	add_logged_option(app, "--rho-binning", rho_binning, "Binning of the ρ-value, in mrad.")
 		->delimiter(',');
+	add_logged_flag(app, "--log", log_y,
+		"Plot the acceptance counts and survival fractions on logarithmic y-axes.");
 	add_logged_flag(app, "--scaling", do_scaling,
 		"Rescale reconstructed ρ using the vertex-based βγ estimate from physics.cc.");
 	add_logged_flag(app, "--close-hit-merging", close_hit_merging,
@@ -421,24 +423,31 @@ void Analysis::write() {
 
 	TCanvas acceptance("Acceptance", "FOOT acceptance versus generated rho", 1600, 900);
 	acceptance.Divide(2, 1);
-	acceptance.cd(1);
+	acceptance.cd(1)->SetLogy(config.log_y);
 	draw_counts();
-	acceptance.cd(2);
+	acceptance.cd(2)->SetLogy(config.log_y);
 	TH1P transported_eff{"((transported_eff)) Generated #rho [mrad]", kBlue+1, config.rho_binning};
 	TH1P resolved_eff{"((resolved_eff)) Generated #rho [mrad]", kRed+1, config.rho_binning};
-	auto draw_efficiency = [&](TH1P& efficiency, const TH1P& passed, const char* option) {
+	auto prepare_efficiency = [&](TH1P& efficiency, const TH1P& passed) {
 		efficiency->Divide(&passed.h, &h.rho.generated.h, 1., 1., "B");
 		efficiency->SetLineColor(passed->GetLineColor());
 		efficiency->SetMarkerColor(passed->GetLineColor());
 		efficiency->SetStats(false);
-		efficiency.Draw(option);
 	};
-	transported_eff->SetMaximum(1.05);
-	transported_eff->SetMinimum(0.);
-	transported_eff->GetYaxis()->SetTitle("Survival fraction");
-	draw_efficiency(transported_eff, h.rho.transported, "E1");
+	prepare_efficiency(transported_eff, h.rho.transported);
 	if(config.close_hit_merging)
-		draw_efficiency(resolved_eff, h.rho.resolved, "E1 SAME");
+		prepare_efficiency(resolved_eff, h.rho.resolved);
+
+	// The log frame must include the smallest positive bin of either curve.
+	const double min_eff = config.log_y ? 0.5 * std::min({
+		1., transported_eff->GetMinimum(0.), resolved_eff->GetMinimum(0.)
+	}) : 0.;
+	transported_eff->SetMinimum(min_eff);
+	transported_eff->SetMaximum(1.05);
+	transported_eff->GetYaxis()->SetTitle("Survival fraction");
+	transported_eff.Draw("E1");
+	if(config.close_hit_merging)
+		resolved_eff.Draw("E1 SAME");
 
 	TH1P merged_reco{"((rho_merged_reco)) Reconstructed #rho [mrad]", kRed+1, config.rho_binning};
 	if(config.close_hit_merging) merged_reco->Add(&h.h1_angle_ex.h);
